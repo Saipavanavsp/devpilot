@@ -92,8 +92,8 @@ export function Route({ view }: { view: WorkflowView }) {
             ))}
             <path d="M784 40H896" className={line(approval !== "pending")} />
             <g strokeDasharray="7 5">
-              <path d="M757 45C724 47 716 70 716 110V130Q716 170 676 170H644" className={line(repairs > 0)} />
-              <path d="M616 170H596Q556 170 556 130V110Q556 70 502 48" className={line(repairs > 0)} />
+              <path d="M756 44C712 46 700 70 700 110V130Q700 170 668 170H644" className={line(repairs > 0)} />
+              <path d="M616 170H592Q560 170 560 130V110C560 70 548 46 504 44" className={line(repairs > 0)} />
               <path d="M836 40V156M864 170Q984 170 972 100Q964 56 923 45" className={line(reached("documenter"))} />
             </g>
           </g>

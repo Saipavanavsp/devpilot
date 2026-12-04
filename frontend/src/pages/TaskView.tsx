@@ -373,6 +373,7 @@ export function TaskView() {
         <Panel title="Result">
           {data.error && <p className="mb-2 font-bold break-words">{data.error}</p>}
           {data.summary && <p className="wrap max-w-3xl">{data.summary}</p>}
+          {!data.summary && !data.error && <p>The task ended before it produced a result.</p>}
           {data.report.verification?.attention?.map((note) => (
             <p key={note} className="mt-2 border-l-4 border-hold pl-3">
               {note}
@@ -402,7 +403,7 @@ export function TaskView() {
           ))}
         </div>
         <div role="tabpanel" id="tab-panel" aria-labelledby={`tab-${tab}`} className="p-4">
-          {tab === "trace" && (shown.length ? <Trace events={shown} /> : <Empty>Waiting for a worker.</Empty>)}
+          {tab === "trace" && (shown.length ? <Trace events={shown} /> : <Empty>{live ? "Waiting for a worker." : "Nothing was recorded."}</Empty>)}
           {tab === "plan" && <PlanTab task={data} />}
           {tab === "changes" && <ChangesTab base={base} version={data.status} />}
           {tab === "tests" && <TestsTab base={base} live={live} />}

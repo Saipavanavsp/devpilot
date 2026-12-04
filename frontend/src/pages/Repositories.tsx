@@ -124,7 +124,7 @@ function Search({ base }: { base: string }) {
         {hits?.map((hit) => (
           <li key={hit.citation} className="mt-3">
             <code className="font-mono text-sm break-all">{hit.citation}</code> {hit.symbol}{" "}
-            <span className="text-sm text-soft">found by {hit.matched_by.join(" and ")}</span>
+            <span className="text-sm text-soft">found by {hit.matched_by.map((name) => (name === "semantic" ? "vector" : name)).join(" and ")} search</span>
             <pre className="code mt-1 max-h-60">{hit.content}</pre>
           </li>
         ))}

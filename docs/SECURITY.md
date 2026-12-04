@@ -57,6 +57,7 @@ The single-agent commands of 1.x (`devpilot issue` without `--multi`) open the p
 - The first account needs `DEVPILOT_WEB_TOKEN` if that is set, and the server refuses to listen on a public address without it. Registration is closed afterwards unless `DEVPILOT_ALLOW_REGISTRATION=true`.
 - Every organisation route checks membership and role, and every row is looked up through the organisation. The tests try each route without a session and each resource from another organisation.
 - **Server keys belong to the default organisation.** Others never use the keys in the server's environment or its local folders; they store their own.
+- Developers of the default organisation work with the server's `GITHUB_TOKEN`, so they can reach every repository it can. Use a token with few repositories, or `DEVPILOT_WEB_ALLOWED_REPOS`.
 - Stored keys are encrypted with `DEVPILOT_SECRET_KEY` together with their owner, so a copied row is useless. The API can replace them but never returns them.
 - Sensitive actions are written to an audit log.
 
