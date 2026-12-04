@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from devpilot.secretscan import redact, redact_value
+
 Event = dict[str, Any]
 Listener = Callable[[Event], None]
 
@@ -42,7 +44,7 @@ class RunLog:
         self._listeners = list(listeners)
         self.data: dict[str, Any] = {
             "run_id": self.run_id,
-            "task": task,
+            "task": redact(task),
             "model": model,
             "status": "running",
             "started_at": _now(),
@@ -55,26 +57,47 @@ class RunLog:
         }
         runs_dir.mkdir(parents=True, exist_ok=True)
         self._save()
-        self._emit("started", {"run_id": self.run_id, "task": task, "model": model})
+        self._emit("started", {"run_id": self.run_id, "task": self.data["task"], "model": model})
+
+    @classmethod
+    def resume(cls, runs_dir: Path, run_id: str, listeners: Iterable[Listener] = ()) -> "RunLog":
+        """Continue the log of an interrupted run."""
+        log = cls.__new__(cls)
+        log.run_id = run_id
+        log.path = runs_dir / f"{run_id}.json"
+        log._listeners = list(listeners)
+        log.data = json.loads(log.path.read_text(encoding="utf-8"))
+        log.data.update(status="running", finished_at=None)
+        log._save()
+        return log
+
+    def event(self, event_type: str, data: dict[str, Any]) -> None:
+        """Record something that happened in the workflow, such as a transition."""
+        data = {"timestamp": _now(), **redact_value(data)}
+        self.data.setdefault("events", []).append({"type": event_type, "data": data})
+        self._save()
+        self._emit(event_type, data)
 
     def update(self, **fields: Any) -> None:
+        fields = redact_value(fields)
         self.data.update(fields)
         self._save()
         self._emit("update", fields)
 
     def set_plan(self, plan: list[str]) -> None:
+        plan = redact_value(plan)
         self.data["plan"] = plan
         self._save()
         self._emit("plan", {"plan": plan})
 
     def add_step(self, step: dict[str, Any]) -> None:
-        step = {"timestamp": _now(), **step}
+        step = {"timestamp": _now(), **redact_value(step)}
         self.data["steps"].append(step)
         self._save()
         self._emit("step", step)
 
     def finish(self, status: str, **fields: Any) -> None:
-        self.data.update(fields, status=status, finished_at=_now())
+        self.data.update(redact_value(fields), status=status, finished_at=_now())
         self._save()
         self._emit("finished", {k: v for k, v in self.data.items() if k != "steps"})
 

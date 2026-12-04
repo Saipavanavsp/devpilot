@@ -271,6 +271,8 @@ class Task(Base):
         ForeignKey("repositories.id", ondelete="SET NULL"), index=True
     )
     created_by: Mapped[str | None] = mapped_column(String(32))
+    # engineering, or index for a repository index job, which uses the same queue and locks
+    kind: Mapped[str] = mapped_column(String(20), default="engineering")
     title: Mapped[str] = mapped_column(String(300))
     description: Mapped[str] = mapped_column(Text)
     issue_number: Mapped[int | None] = mapped_column(Integer)

@@ -36,6 +36,10 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 
+[tool.ruff.lint.pycodestyle]
+# The formatter keeps code at 100; this leaves a little room for text such as prompts.
+max-line-length = 105
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["docker: needs a running Docker daemon"]

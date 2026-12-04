@@ -1,3 +1,5 @@
+import json
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -51,6 +53,11 @@ TRUNCATED = (
     "Retry with smaller steps, e.g. write large files in parts."
 )
 
+REPEATED = (
+    "\n[DevPilot: this exact call already failed before. Repeating it can't work. Use different "
+    "arguments, or write the whole file with write_file.]"
+)
+
 LOGGED_TEXT_LIMIT = 1_000
 
 
@@ -85,6 +92,7 @@ class Agent:
         max_steps: int | None = None,
         budget: Budget | None = None,
         should_stop: Callable[[], bool] = lambda: False,
+        require_verified: bool = True,
     ) -> None:
         self.provider = provider
         self.settings = settings
@@ -100,8 +108,11 @@ class Agent:
         # In a multi-agent task the managed provider records usage in a budget shared by all agents.
         self.budget = budget
         self.should_stop = should_stop
+        # Off for agents whose job isn't to make the tests pass, such as the testing agent.
+        self.require_verified = require_verified
         self._unverified_finishes = 0
         self._last_finish_summary = ""
+        self._failed_calls: Counter[str] = Counter()
 
     @property
     def cost(self) -> float:
@@ -181,14 +192,25 @@ class Agent:
             elif call.name == "finish":
                 result = self._finish(call)
             else:
-                result = self.tools.execute(call.name, call.arguments)
+                result = self._execute(call)
             outputs.append(ToolOutput(call=call, content=result.content, is_error=result.is_error))
         return outputs
+
+    def _execute(self, call: ToolCall) -> ToolResult:
+        """Run a tool, and tell a model that repeats a failing call to try something else."""
+        result = self.tools.execute(call.name, call.arguments)
+        if not result.is_error:
+            return result
+        key = json.dumps([call.name, call.arguments], sort_keys=True, default=str)
+        self._failed_calls[key] += 1
+        if self._failed_calls[key] > 1:
+            return ToolResult(result.content + REPEATED, is_error=True)
+        return result
 
     def _finish(self, call: ToolCall) -> ToolResult:
         """Accept finish only after the full test suite passed on the current code."""
         result = self.tools.execute(call.name, call.arguments)
-        if result.is_error or self.tools.tests_verified():
+        if result.is_error or not self.require_verified or self.tools.tests_verified():
             return result
         self._unverified_finishes += 1
         self._last_finish_summary = result.content

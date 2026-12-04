@@ -188,6 +188,7 @@ def upgrade() -> None:
         sa.Column("org_id", sa.String(length=32), nullable=False),
         sa.Column("repository_id", sa.String(length=32), nullable=True),
         sa.Column("created_by", sa.String(length=32), nullable=True),
+        sa.Column("kind", sa.String(length=20), nullable=False),
         sa.Column("title", sa.String(length=300), nullable=False),
         sa.Column("description", sa.Text(), nullable=False),
         sa.Column("issue_number", sa.Integer(), nullable=True),

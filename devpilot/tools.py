@@ -1,3 +1,4 @@
+import difflib
 import hashlib
 import os
 import re
@@ -119,8 +120,27 @@ class ToolError(Exception):
     pass
 
 
-# Returns why a file (relative path) may not be written, or None if it may.
-WritePolicy = Callable[[str], str | None]
+# Gets a relative path and the new content. Returns why it may not be written, or None if it may.
+WritePolicy = Callable[[str, str], str | None]
+MAX_HINT_LINES = 30
+
+
+def closest_lines(text: str, wanted: str) -> str:
+    """The part of a file most like a text that wasn't found, with line numbers."""
+    lines, target = text.splitlines(), wanted.strip("\n").splitlines()
+    if not lines or not target or len(lines) > 5_000:
+        return ""
+    matcher = difflib.SequenceMatcher(None, lines, target, autojunk=False)
+    block = matcher.find_longest_match()
+    if block.size == 0:
+        stripped = [line.strip() for line in lines]
+        start = next((stripped.index(t.strip()) for t in target if t.strip() in stripped), None)
+        if start is None:
+            return ""
+    else:
+        start = max(block.a - block.b, 0)
+    end = min(start + min(len(target) + 2, MAX_HINT_LINES), len(lines))
+    return "\n".join(f"{n + 1}| {lines[n]}" for n in range(start, end))
 
 
 @dataclass(frozen=True)
@@ -219,6 +239,8 @@ class ToolExecutor:
             **(extra_handlers or {}),
         }
         self.write_policy = write_policy
+        # Set when files may have changed, so that a code search knows to refresh its index.
+        self.changed = False
 
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         handler = self._handlers.get(name)
@@ -249,12 +271,13 @@ class ToolExecutor:
             raise ToolError(f"{path} usually holds credentials, so agents can't access it.")
         return candidate
 
-    def _writable(self, path: str) -> Path:
-        target = self.resolve(path)
-        reason = self.write_policy(self._display(target)) if self.write_policy else None
+    def _write(self, target: Path, path: str, content: str) -> None:
+        reason = self.write_policy(self._display(target), content) if self.write_policy else None
         if reason:
-            raise ToolError(f"You may not write {path}: {reason}")
-        return target
+            raise ToolError(f"You may not write this to {path}: {reason}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8", newline="\n")
+        self.changed = True
 
     @staticmethod
     def _read_text(target: Path, path: str, errors: str = "strict") -> str:
@@ -299,27 +322,33 @@ class ToolExecutor:
         return ToolResult(numbered or "(empty file)")
 
     def write_file(self, path: str, content: str) -> ToolResult:
-        target = self._writable(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8", newline="\n")
+        target = self.resolve(path)
+        if not isinstance(content, str):
+            raise ToolError("content must be text")
+        self._write(target, path, content)
         line_count = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
         return ToolResult(f"Wrote {line_count} lines to {self._display(target)}")
 
     def edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
-        target = self._writable(path)
+        target = self.resolve(path)
         if not target.is_file():
             raise ToolError(f"File not found: {path}")
         original = self._read_text(target, path)
         occurrences = original.count(old_text) if old_text else 0
         if occurrences == 0:
-            raise ToolError(
+            message = (
                 f"old_text was not found in {path}. Re-read the file and copy the text exactly."
             )
+            if new_text and new_text in original:
+                message = f"{path} already contains new_text, so this edit is done. Go on."
+            elif hint := closest_lines(original, old_text):
+                message += f" The closest lines in the file now are:\n{hint}"
+            raise ToolError(message)
         if occurrences > 1:
             raise ToolError(
                 f"old_text appears {occurrences} times in {path}; include more context."
             )
-        target.write_text(original.replace(old_text, new_text, 1), encoding="utf-8", newline="\n")
+        self._write(target, path, original.replace(old_text, new_text, 1))
         return ToolResult(f"Edited {self._display(target)}")
 
     def run_command(self, command: str, timeout: int | None = None) -> ToolResult:
@@ -327,6 +356,7 @@ class ToolExecutor:
         if reason:
             return ToolResult(f"Command blocked by safety policy: {reason}.", is_error=True)
         seconds = min(timeout or self.command_timeout, self.command_timeout)
+        self.changed = True  # it may have written files
         result = self.sandbox.run(command, timeout=seconds)
         # Models often run pytest directly instead of calling run_tests; count those runs too.
         # These runs are reported but never verify the work; only a full run_tests does.
