@@ -1,27 +1,62 @@
 # Architecture
 
-DevPilot is a small Python package. Each module has one job, and the boundaries between them are plain function calls and dataclasses, so every part can be tested on its own with fakes.
+DevPilot 2.0 has two ways to solve a task. They share the sandbox, the tools and the model providers:
+
+- the **single agent** of 1.x: one model in one loop (`devpilot run`, `devpilot issue`)
+- the **multi-agent workflow**: eight specialised agents, repairs, review and approval (`--multi` and the web server)
 
 ```mermaid
-flowchart LR
-    CLI[cli.py] --> Pipeline
-    Web[web/app.py] --> Pipeline
-    Bench[benchmarks/run_benchmark.py] --> Pipeline
-    Pipeline[pipeline.py] --> GitHub[github_client.py]
-    Pipeline --> Planner[planner.py]
-    Pipeline --> Agent[agent.py]
-    Planner --> Providers[providers/]
-    Agent --> Providers
-    Agent --> Tools[tools.py]
-    Agent --> RunLog[runlog.py]
-    Tools --> Safety[safety.py]
+flowchart TB
+    CLI[cli.py] --> Pipeline[pipeline.py<br/>single agent]
+    CLI --> Local[runtime/local.py]
+    Browser[dashboard] --> API[web/api]
+    API --> DB[(PostgreSQL + pgvector<br/>or SQLite)]
+    API -. notify .-> Redis[(Redis, optional)]
+    Redis -.-> Worker[runtime/worker.py]
+    DB --> Worker
+    Worker --> Engine[runtime/engine.py]
+    Local --> Engine
+    Engine --> Graph[orchestration/graph.py<br/>LangGraph]
+    Graph --> Agents[agents/]
+    Agents --> RAG[rag/ and memory.py] --> DB
+    Agents --> Review[review.py, testing.py]
+    Agents --> Tools[tools.py]
+    Pipeline --> Tools
+    Agents --> Providers[providers/]
+    Pipeline --> Providers
+    Providers --> LLM[(Claude, Gemini, Ollama)]
     Tools --> Sandbox[sandbox.py]
-    Sandbox --> Docker[(Docker container)]
-    Providers --> API[(Claude / Gemini API / local Ollama)]
-    GitHub --> GH[(GitHub)]
+    Review --> Sandbox
+    Sandbox --> Docker[(Docker)]
+    Engine -- after approval --> Publish[runtime/publishing.py] --> GitHub[(GitHub)]
+    Engine -- checkpoints, events --> DB
 ```
 
-## Modules
+| Read next | For |
+|---|---|
+| [AGENT_ARCHITECTURE.md](AGENT_ARCHITECTURE.md) | Agents, control flow, limits, checkpoints, approval |
+| [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md) | Index, search, memory |
+| [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) | Tables |
+| [API_REFERENCE.md](API_REFERENCE.md) | HTTP API |
+| [SECURITY.md](SECURITY.md) | Boundaries and remaining risks |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Running it |
+| [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md) | Working on it |
+| [BENCHMARKS.md](BENCHMARKS.md) | What was measured |
+
+## The path of a task on the server
+
+1. `POST /tasks` checks role and limits, stores the task as `queued` and notifies a worker.
+2. The worker claims it in the database. One task runs per repository at a time, because they share an index.
+3. `WorkspaceManager` clones the repository and creates a branch, or copies a local folder. `Baseline` copies the starting state.
+4. The graph runs. Each node writes a checkpoint, and every event goes through `RunLog` to a JSON file and through `TaskRecorder` to the database, with credentials removed.
+5. The browser follows the events as a stream read from the database, so any server process can serve it.
+6. Before publishing the graph stops, the container is removed and the worker is free. The decision queues the task again, and it continues in the node where it stopped.
+
+## Observability
+
+Every task has a trace id. `task_events` is the complete ordered history: transitions with their reasons, agent starts and ends, tool calls with inputs and trimmed results, model calls with tokens, cost, latency, retries and errors, test runs, findings, retrieved excerpts, approvals, and the sandbox's peak memory and CPU time. The dashboard replays it. Process logs are text or JSON (`DEVPILOT_LOG_JSON`) and carry the same ids.
+
+## Modules of the single agent and shared modules
 
 ### `config.py`
 Loads settings from the environment after reading `.env` with python-dotenv. Variables already set in the shell win over the file. It holds the provider choice, model name, safety limits (steps, cost, tokens, command timeout), sandbox options and output folders. It also has the per-model price table used for cost estimates; unknown models are priced at the most expensive known tier so the cost limit errs on the safe side. Bad values (for example `DEVPILOT_MAX_STEPS=lots`) raise `ConfigError` at startup instead of failing halfway through a run.
@@ -35,7 +70,13 @@ A thin layer that hides the differences between model APIs from the rest of the 
 
 - `ollama.py` talks to a local [Ollama](https://ollama.com) server's `/api/chat` with the standard library (no SDK). Tool specs become function tools, tool results go back as `tool` messages, and `format` carries the planner's JSON schema. It sets `num_ctx` explicitly because Ollama's default context is small and it truncates silently. Thinking is on unless the effort is `low`. Plain http is accepted only for localhost, since the repository's code is sent to the server, and requests to localhost bypass any configured proxy. A response that isn't a JSON object with a well-formed `message` raises `ProviderError` instead of crashing the agent. Local models are priced at zero, so only the step and token limits bound a run.
 
-All providers implement `complete_json`, which the planner uses to get schema-constrained JSON back.
+All providers implement `complete_json`, which returns schema-constrained JSON.
+
+- `errors.py` maps SDK and network errors to a few exceptions, and tells those worth retrying from the rest.
+- `managed.py` wraps a provider for the multi-agent workflow: it checks the task's shared budget before each request, retries transient errors, records every call, and uses a fallback provider only if `DEVPILOT_FALLBACK_PROVIDER` is set. It never switches models inside a conversation.
+- `structured.py` turns a Pydantic model into a strict schema and validates the answer, sending the error back once.
+
+Before a conversation with Ollama outgrows the context window, the oldest tool results are replaced by a note, because Ollama would otherwise drop the instructions.
 
 ### `planner.py`
 Sends the task and the repository's file list to the model and asks for a JSON object with 3 to 7 steps. The JSON schema is enforced by the API (structured outputs), so parsing is a single `json.loads`. The plan is stored in the run log and given to the agent as context.
@@ -57,10 +98,15 @@ The seven tools the model can call and their JSON schemas: `list_files`, `read_f
 - `edit_file` is search and replace. The old text must match exactly once; zero or multiple matches return an error that tells the model what to do instead.
 - `run_command` and `run_tests` never run on the host. They check the command against the blocklist and then run it in the sandbox.
 - After a full, passing `run_tests`, the executor stores a hash of every workspace file. `tests_verified()` compares it with the current state, so any later change, through a file tool or a shell command, makes the agent run the tests again before it can finish. A run counts as passing only if pytest exits 0 and reports at least one passed test (`tests_passed_in`), so an all-skipped or empty suite doesn't verify anything. DevPilot's own run-log directory is excluded from the hash: `devpilot run` defaults to the current directory, so `runs/` is often inside the workspace and is rewritten every step. The hash uses `lstat` and never opens symlinks or special files: sandbox code can create a FIFO or a link to `/dev/zero`, and reading those on a Linux host would hang or exhaust memory.
+- Writes to Python files are parsed at once. A broken file is reported in the same step, and double-escaped line breaks are repaired if that makes the file valid. A failed edit shows the closest lines, and a repeated failing call says that repeating it can't work.
+- Files that usually hold credentials can't be read or written, and known credential formats are removed from results.
 - Long outputs are trimmed in the middle, keeping the start and the end, because test failures usually show up at the end.
 
 ### `safety.py`
 A regex blocklist of commands the agent should never try: recursive deletes outside the workspace, `sudo`, `mkfs`, raw device writes, fork bombs, piping downloads into a shell, reverse shells, `docker`, `mount`, `git push` and shutdown commands. It is a second line of defence; the container is the real boundary.
+
+### `secretscan.py` and `injection.py`
+`secretscan` recognises credential formats and files that hold credentials. It redacts tool results, logs, the index and everything stored. `injection` marks text from outside as data and reports typical injection phrases to the approver.
 
 ### `sandbox.py`
 Runs commands in a Docker container started from `python:3.12-slim`, pinned by its multi-architecture digest, with a pinned pytest preinstalled in a derived image that is built once and cached. The image tag includes the base image and pytest version, so changing either builds a fresh image. The container is locked down:
@@ -69,7 +115,8 @@ Runs commands in a Docker container started from `python:3.12-slim`, pinned by i
 - no network by default (`network_mode="none"`)
 - read-only root filesystem, with a tmpfs for `/tmp`
 - all Linux capabilities dropped, `no-new-privileges`, non-root user
-- memory, CPU and process-count limits
+- memory (without extra swap), CPU, process-count and file-size limits
+- output streamed with a cap, so a command can't fill the host's memory
 - every command wrapped in coreutils `timeout`, which kills it after the configured number of seconds
 
 The container lives for one run and is removed afterwards.

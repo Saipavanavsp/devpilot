@@ -162,7 +162,7 @@ function Memories({ base }: { base: string }) {
                   </>
                 )}
               </p>
-              {canDelete && !DEMO && (
+              {canDelete && (
                 <button className="btn btn-danger mt-2" onClick={() => void remove.run(memory.id)}>
                   Forget this
                 </button>

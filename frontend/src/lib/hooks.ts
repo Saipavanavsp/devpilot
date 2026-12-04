@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { api } from "./api";
+import { api, DEMO } from "./api";
 import { ROLES, type Me, type Org, type Role } from "./types";
 
 export interface Session {
@@ -20,7 +20,8 @@ export function useSession(): Session {
 
 /** Hides controls the server would refuse. The server checks every request itself. */
 export function useCan(needed: Role): boolean {
-  return ROLES.indexOf(useSession().org.role) >= ROLES.indexOf(needed);
+  const { role } = useSession().org;
+  return !DEMO && ROLES.indexOf(role) >= ROLES.indexOf(needed);
 }
 
 /** Load a path and optionally keep it fresh. A failed refresh keeps the last good data. */

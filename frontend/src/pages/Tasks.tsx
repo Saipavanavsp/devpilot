@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { TaskStrip } from "../components/TaskStrip";
 import { Empty, Field, Pager, Panel, Problem } from "../components/ui";
-import { api } from "../lib/api";
+import { api, DEMO } from "../lib/api";
 import { label } from "../lib/format";
 import { useAction, useCan, useResource, useSession } from "../lib/hooks";
 import type { Paged, Repository, TaskSummary } from "../lib/types";
@@ -54,14 +54,16 @@ export function Tasks() {
             </option>
           ))}
         </select>
-        <input
-          className="field w-64"
-          type="search"
-          aria-label="Search in descriptions"
-          placeholder="Search in descriptions"
-          defaultValue={params.get("query") ?? ""}
-          onChange={(event) => change("query", event.target.value)}
-        />
+        {!DEMO && (
+          <input
+            className="field w-64"
+            type="search"
+            aria-label="Search in descriptions"
+            placeholder="Search in descriptions"
+            defaultValue={params.get("query") ?? ""}
+            onChange={(event) => change("query", event.target.value)}
+          />
+        )}
       </div>
       <Problem>{tasks.error}</Problem>
       {tasks.data && tasks.data.items.length === 0 && <Empty>No tasks match.</Empty>}

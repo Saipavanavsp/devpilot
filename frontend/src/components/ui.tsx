@@ -80,7 +80,6 @@ export function Panel({
 
 export function Field({ name, hint, children }: { name: string; hint?: string; children: ReactNode }) {
   return (
-    // eslint-disable-next-line jsx-a11y/label-has-associated-control -- the control is the child
     <label className="block">
       <span className="mb-1 block font-bold">{name}</span>
       {children}

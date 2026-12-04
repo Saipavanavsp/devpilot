@@ -32,7 +32,7 @@ function useEvents(base: string, onStatus: () => void) {
         all.push(...page);
         setEvents([...all]);
         after = all.at(-1)?.seq ?? 0;
-        if (page.length < EVENTS_PER_PAGE) break;
+        if (DEMO || page.length < EVENTS_PER_PAGE) break;
       }
       if (DEMO) return;
       await followTask(
