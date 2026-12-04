@@ -125,7 +125,7 @@ class Accounts:
             valid = verify_password(password, user.password_hash if user else DUMMY_HASH)
             if user is None or not valid or not user.is_active:
                 raise AccountError("Wrong e-mail address or password.", "invalid_login", 401)
-            session.execute(delete(Session).where(Session.expires_at < utcnow()))
+            session.execute(delete(Session).where(Session.expires_at <= utcnow()))
             token = secrets.token_urlsafe(32)
             row = Session(
                 user_id=user.id,
@@ -139,7 +139,7 @@ class Accounts:
     def authenticate(self, token: str) -> User | None:
         with self.database.session() as session:
             row = session.scalar(select(Session).where(Session.token_hash == token_hash(token)))
-            if row is None or row.expires_at < utcnow():
+            if row is None or row.expires_at <= utcnow():
                 return None
             user = session.get(User, row.user_id)
             return user if user and user.is_active else None

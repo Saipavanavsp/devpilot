@@ -135,6 +135,16 @@ def code(response) -> str:
 # Accounts
 
 
+def test_a_session_ends_at_the_exact_moment_it_expires(api, monkeypatch):
+    user = api.owner()
+    now = utcnow()
+    with api.services.database.session() as session:
+        session.execute(update(Session).values(expires_at=now))
+    monkeypatch.setattr("devpilot.web.accounts.utcnow", lambda: now)
+
+    assert user.get("/auth/me").status_code == 401
+
+
 def test_first_account_owns_the_default_organisation_then_registration_closes(api):
     setup = api.client.get("/api/v1/auth/setup").json()
     assert setup == {
@@ -172,7 +182,9 @@ def test_passwords_and_tokens_are_not_stored(api):
         assert token not in row.token_hash
 
 
-def test_login_failures_look_the_same_and_are_limited(api):
+def test_login_failures_look_the_same_and_are_limited(api, monkeypatch):
+    # A fixed clock, so the attempts can't fall into two different windows.
+    monkeypatch.setattr("devpilot.web.ratelimit.time.time", lambda: 1_000_000.0)
     api.owner()
     attempts = [("owner@example.com", "wrong"), ("nobody@example.com", "wrong")]
     bodies = [
