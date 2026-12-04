@@ -26,7 +26,15 @@ from devpilot.secretscan import redact, scan
 from devpilot.web.app import create_app
 
 ACCOUNT = {"email": "demo@example.com", "name": "Demo", "password": "only-for-the-recording"}
-STATUSES = ["active", "awaiting_approval", "finished", "unverified", "failed", "rejected", "cancelled"]
+STATUSES = [
+    "active",
+    "awaiting_approval",
+    "finished",
+    "unverified",
+    "failed",
+    "rejected",
+    "cancelled",
+]
 SEVERITIES = ["critical", "high", "medium", "low"]
 TASK_VIEWS = ["events?count=1000", "diff", "tests", "review", "model-calls"]
 
