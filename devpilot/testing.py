@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 from xml.etree import ElementTree  # nosec B405: parse_junit rejects DTDs before parsing
 
+from devpilot.pysource import parse_python
 from devpilot.rag.retrieval import is_test_path
 from devpilot.sandbox import CommandResult, Sandbox
 from devpilot.secretscan import redact
@@ -232,7 +233,7 @@ def _is_disabling(node: ast.AST) -> bool:
 
 def _test_functions(path: str, text: str) -> dict[str, _TestFunction]:
     try:
-        tree = ast.parse(text)
+        tree = parse_python(text)
     except (SyntaxError, ValueError):
         return {}
     module_disabled = any(

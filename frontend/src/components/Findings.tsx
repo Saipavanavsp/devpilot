@@ -16,7 +16,11 @@ export function Findings({ findings }: { findings: Finding[] }) {
             </code>
             {finding.resolved && <span className="text-clear">Resolved</span>}
             {finding.blocking && !finding.resolved && <span className="text-alert">Blocks the change</span>}
-            {!finding.introduced && <span className="text-soft">Was there before</span>}
+            {!finding.introduced && (
+              <span className="text-soft">
+                {finding.source === "reviewer" ? "Not found in the changed code" : "Was there before"}
+              </span>
+            )}
           </div>
           <p className="mt-1 break-words">{finding.description}</p>
           {finding.evidence && <pre className="code mt-1">{finding.evidence}</pre>}

@@ -56,6 +56,15 @@ What was already good, and is kept: the provider adapters, the Docker sandbox, t
 - **The database is the record; Redis only carries task ids.** Losing Redis loses no tasks.
 - **No agent gets credentials.** Publishing is done by the pipeline after approval.
 
+## Outcome
+
+All thirteen phases are implemented. The default on the command line stays the single agent, because the benchmark showed no advantage of the multi-agent workflow with a small local model. Open points:
+
+- a live multi-agent run with a strong model, and the benchmark with several attempts per task
+- a live pull request from the multi-agent workflow
+- test running and symbols for languages other than Python
+- an approximate vector index for very large repositories
+
 ## Verification strategy
 
 - Deterministic unit and API tests with scripted models and fake sandboxes.

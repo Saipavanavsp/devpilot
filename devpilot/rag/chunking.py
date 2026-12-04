@@ -4,11 +4,11 @@ import ast
 import hashlib
 import os
 import stat
-import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from devpilot.pysource import parse_python
 from devpilot.secretscan import is_secret_file, redact
 
 LANGUAGES = {
@@ -126,9 +126,7 @@ def parse_file(source: SourceFile) -> ParsedFile:
     text = redact(source.text)
     if source.language == "python":
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")  # e.g. invalid escapes in the target repository
-                tree = ast.parse(text)
+            tree = parse_python(text)
         except (SyntaxError, ValueError, RecursionError):
             return ParsedFile(_windows(source, text))
         return ParsedFile(_python_chunks(source, text, tree), python_imports(tree, source.path))

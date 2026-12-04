@@ -103,13 +103,32 @@ All settings are listed in [.env.example](.env.example).
 
 ## Benchmark
 
-<!-- BENCHMARK -->
+Eleven small Python tasks, graded by hidden tests the agents never see. One attempt each with `qwen3:8b`, a free 8B model, on a laptop:
+
+| | Single agent | Multi-agent |
+|---|---|---|
+| Solved | 3 of 11 | 3 of 11 |
+| Finished, but wrong | 2 | 2 |
+| Average time | 290 s | 916 s |
+| Average tokens | 76,454 | 181,988 |
+
+**With this small model the multi-agent workflow solved no more tasks and took about three times as long.** One attempt per task is too few to see small differences, and strong models were not measured because that needs paid API credit. That is why the single agent is still the default on the command line. [Method, discussion and earlier runs](docs/BENCHMARKS.md)
 
 ## Verification status
 
 What was checked for 2.0, and how:
 
-<!-- VERIFICATION -->
+| Part | Checked with |
+|---|---|
+| Workflow, repairs, limits, resume, cancellation, approval | Automated tests on SQLite and on PostgreSQL with pgvector; 11 real runs with a local model |
+| Sandbox isolation, static analysis, coverage, grading | Real Docker containers, on Windows and on Linux in CI |
+| Index and search | Both databases; real embeddings from Ollama |
+| API, roles, isolation between organisations, encrypted keys | Automated tests, and the running server in a browser |
+| Docker Compose with PostgreSQL, Redis, web server and worker | Started on Docker Desktop: accounts, a Redis-notified index job on a real GitHub repository, a sandbox started by the worker, graceful stop |
+| CI failure analysis | Real failed runs on GitHub |
+| Multi-agent pull requests | Tests with a local git remote and a mocked GitHub API. **Not yet with a real pull request** |
+| Claude and Gemini in the multi-agent workflow | Mocked. **Not yet live**, for lack of API credit. The single agent has run live with Gemini |
+| Gemini and Sentence Transformers embeddings | Gemini's is mocked; Sentence Transformers has **not been run** |
 
 ## Known limitations
 

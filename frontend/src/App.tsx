@@ -152,8 +152,12 @@ function Shell({ children }: { children: ReactNode }) {
       <div className="min-w-0">
         {DEMO && (
           <p className="bg-ink px-4 py-2 text-strip sm:px-6">
-            This is a recording of real DevPilot runs with a free local model. You can look at everything and replay
-            each run, but not start new ones.{" "}
+            This is a recording of 11 real benchmark runs with a small local model (qwen3:8b). Open a task and press
+            Replay. Hidden tests later confirmed 3 of the 5 finished ones (
+            <a className="text-strip" href={`${SOURCE_URL}/blob/main/docs/BENCHMARKS.md`}>
+              results
+            </a>
+            ).{" "}
             <a className="text-strip" href={SOURCE_URL}>
               Source code and setup
             </a>

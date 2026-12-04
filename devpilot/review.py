@@ -18,6 +18,7 @@ import httpx
 
 from devpilot.changes import Baseline, ChangeSet, read_text, workspace_files
 from devpilot.config import SEVERITIES
+from devpilot.pysource import parse_python
 from devpilot.rag.retrieval import is_test_path
 from devpilot.sandbox import REQUIREMENT_FILES, Sandbox
 from devpilot.secretscan import redact, scan
@@ -341,7 +342,7 @@ def _line(files: dict[str, str], path: str, line: int) -> str:
 def check_syntax(files: dict[str, str]) -> Iterable[Finding]:
     for path, text in files.items():
         try:
-            ast.parse(text)
+            parse_python(text)
         except (SyntaxError, ValueError) as exc:
             line = getattr(exc, "lineno", None)
             yield make_finding(
@@ -365,7 +366,7 @@ def check_secrets(files: dict[str, str]) -> Iterable[Finding]:
 
 def _public_definitions(text: str) -> set[str]:
     try:
-        tree = ast.parse(text)
+        tree = parse_python(text)
     except (SyntaxError, ValueError):
         return set()
     return {

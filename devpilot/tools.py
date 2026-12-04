@@ -1,16 +1,15 @@
-import ast
 import difflib
 import hashlib
 import os
 import re
 import shlex
 import stat
-import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from devpilot.pysource import parse_python
 from devpilot.safety import check_command
 from devpilot.sandbox import WORKDIR, CommandResult, Sandbox
 from devpilot.secretscan import is_secret_file, redact
@@ -131,9 +130,7 @@ def syntax_problem(path: Path, text: str) -> str | None:
     if path.suffix != ".py":
         return None
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ast.parse(text)
+        parse_python(text)
     except (SyntaxError, ValueError) as exc:
         return str(exc)
     return None
