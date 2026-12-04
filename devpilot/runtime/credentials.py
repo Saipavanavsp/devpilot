@@ -137,7 +137,7 @@ class CredentialVault:
         if provider != self.settings.provider:
             choices.setdefault("model", DEFAULT_MODELS[provider])
         stored = self.load(org_id)
-        keys = {
+        keys: dict[str, Any] = {
             field: stored.get(name)
             or (getattr(self.settings, field) if organisation.is_default else None)
             for name, field in CREDENTIAL_FIELDS.items()

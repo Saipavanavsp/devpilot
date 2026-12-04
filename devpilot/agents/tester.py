@@ -122,7 +122,7 @@ class TestingAgent(SpecialistAgent):
              "Run the tests", "Finish"],
             max_steps=min(MAX_TESTER_STEPS, self.context.settings.max_steps),
             require_verified=False,
-            shell=False,
+            allow_shell=False,
             write_policy=self._write_policy,
         )  # fmt: skip
         return result.summary if result.status == "finished" else f"({result.status})"

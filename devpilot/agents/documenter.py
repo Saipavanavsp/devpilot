@@ -39,7 +39,7 @@ class DocumentationAgent(SpecialistAgent):
             ["Read the documentation that covers this area", "Update it", "Finish"],
             max_steps=min(MAX_DOCUMENTER_STEPS, self.context.settings.max_steps),
             require_verified=False,
-            shell=False,
+            allow_shell=False,
             write_policy=documentation_only,
         )
         files = [c.path for c in self.context.changes().files if is_documentation(c.path)]

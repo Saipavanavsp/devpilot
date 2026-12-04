@@ -264,8 +264,10 @@ def test_organisations_cannot_see_each_other(make_api):
     outsider = api.login("outsider@example.com")
 
     assert outsider.get(f"{owner.org}/tasks/{task['id']}").status_code == 404
-    for path in (f"/tasks/{task['id']}", f"/tasks/{task['id']}/events", f"/tasks/{task['id']}/diff",
-                 f"/repositories/{repository['id']}", f"/repositories/{repository['id']}/memories"):  # fmt: skip
+    task_path, repository_path = f"/tasks/{task['id']}", f"/repositories/{repository['id']}"
+    paths = [task_path, repository_path, f"{repository_path}/memories"]
+    paths += [f"{task_path}/{part}" for part in ("events", "diff", "review", "tests")]
+    for path in paths:
         assert outsider.get(outsider.org + path).status_code == 404, path
     assert outsider.post(
         f"{outsider.org}/repositories/{repository['id']}/search", query="add"

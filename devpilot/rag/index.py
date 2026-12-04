@@ -157,7 +157,9 @@ class RepositoryIndexer:
         parsed = [(source, parse_file(source)) for source in sources]
         chunks = [chunk for _, result in parsed for chunk in result.chunks]
         # The slow part, done outside the transaction.
-        vectors = self.embedder.embed([embedding_text(chunk) for chunk in chunks]) if chunks else []
+        vectors: Any = (
+            self.embedder.embed([embedding_text(chunk) for chunk in chunks]) if chunks else []
+        )
         rows = iter(zip(chunks, vectors, strict=True))
         with self.database.session() as session:
             session.execute(

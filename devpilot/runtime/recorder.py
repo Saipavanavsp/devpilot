@@ -143,10 +143,10 @@ class TaskRecorder:
         for finding_id, row in existing.items():
             row.resolved = finding_id not in reported
         for finding_id, finding in reported.items():
-            row = existing.get(finding_id)
-            if row is None:
-                row = ReviewFinding(task_id=self.task_id, finding_id=finding_id)
-                session.add(row)
+            row = existing.get(finding_id) or ReviewFinding(
+                task_id=self.task_id, finding_id=finding_id
+            )
+            session.add(row)
             row.iteration = data["iteration"]
             for name in FINDING_FIELDS:
                 setattr(row, name, finding[name])

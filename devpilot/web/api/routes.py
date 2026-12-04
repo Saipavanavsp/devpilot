@@ -5,7 +5,7 @@ import json
 import time
 from collections.abc import AsyncIterator
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -146,7 +146,9 @@ def me(services: ServicesDep, user: UserDep) -> schemas.MeResponse:
     return schemas.MeResponse(
         user=schemas.UserResponse.model_validate(user),
         organisations=[
-            schemas.OrgResponse(id=org.id, name=org.name, role=role, created_at=org.created_at)
+            schemas.OrgResponse(
+                id=org.id, name=org.name, role=cast(schemas.Role, role), created_at=org.created_at
+            )
             for org, role in rows
         ],
     )
@@ -183,7 +185,7 @@ def list_members(services: ServicesDep, member: Viewer) -> list[schemas.MemberRe
     return [
         schemas.MemberResponse(
             user=schemas.UserResponse.model_validate(user),
-            role=membership.role,  # type: ignore[arg-type]
+            role=cast(schemas.Role, membership.role),
             joined_at=membership.created_at,
         )
         for user, membership in rows

@@ -14,7 +14,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 GROUP = "##[group]Run "
 ERROR_LINE = re.compile(
     r"^(?:##\[error\].+|E {3}.+|FAILED .+|ERROR .+|\w*(?:Error|Exception): .+|"
-    r".+?:\d+:\d+: (?:[A-Z]+\d+|error) .+|npm ERR! .+|error(?:\[\w+\])?: .+)$",
+    r".+?:\d+(?::\d+)?: (?:[A-Z]+\d+|error\b).+|npm ERR! .+|error(?:\[\w+\])?: .+)$",
     re.MULTILINE,
 )
 FILE_REFERENCE = re.compile(

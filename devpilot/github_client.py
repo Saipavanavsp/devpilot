@@ -195,7 +195,8 @@ class GitHubClient:
     ) -> list[WorkflowRunInfo]:
         try:
             repo = self._github.get_repo(validate_repo_name(repo_name))
-            runs = repo.get_workflow_runs(**({"branch": branch} if branch else {}))
+            filters: dict[str, Any] = {"branch": branch} if branch else {}
+            runs: Any = repo.get_workflow_runs(**filters)
             return [_run_info(run, repo_name) for run in runs[:limit]]
         except GithubException as exc:
             raise GitHubError(f"Could not list workflow runs of {repo_name}: {exc}") from exc
@@ -254,7 +255,7 @@ class GitHubClient:
         try:
             repo = self._github.get_repo(validate_repo_name(repo_name))
             owner = repo_name.split("/")[0]
-            pulls = list(repo.get_pulls(state="open", head=f"{owner}:{head}")[:1])
+            pulls: list[Any] = list(repo.get_pulls(state="open", head=f"{owner}:{head}")[:1])
         except GithubException as exc:
             raise GitHubError(f"Could not look for pull requests: {exc}") from exc
         return pulls[0].html_url if pulls else None

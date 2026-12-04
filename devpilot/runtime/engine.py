@@ -171,7 +171,7 @@ class TaskEngine:
                 .exists()
             )
             now = utcnow()
-            result = session.execute(
+            result: Any = session.execute(
                 update(Task)
                 .where(Task.id == task_id, Task.status == "queued", ~busy)
                 .values(

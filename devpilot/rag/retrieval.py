@@ -82,7 +82,7 @@ class Retriever:
             rankings["keyword"] = self._keyword(query, where)
         return self._fuse(query, rankings)[:limit]
 
-    def _scope(self, where: SearchFilter) -> Select[tuple[Chunk]]:
+    def _scope(self, where: SearchFilter) -> Select[Chunk]:
         statement = select(Chunk).where(Chunk.repository_id == self.repository_id)
         if where.path_prefix:
             statement = statement.where(Chunk.path.startswith(where.path_prefix, autoescape=True))

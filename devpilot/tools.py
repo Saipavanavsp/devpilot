@@ -1,9 +1,11 @@
+import ast
 import difflib
 import hashlib
 import os
 import re
 import shlex
 import stat
+import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -125,6 +127,23 @@ WritePolicy = Callable[[str, str], str | None]
 MAX_HINT_LINES = 30
 
 
+def syntax_problem(path: Path, text: str) -> str | None:
+    if path.suffix != ".py":
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ast.parse(text)
+    except (SyntaxError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+def unescape(text: str) -> str:
+    """Undo double escaping, where a model sent the characters \\n instead of a line break."""
+    return text.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+
+
 def closest_lines(text: str, wanted: str) -> str:
     """The part of a file most like a text that wasn't found, with line numbers."""
     lines, target = text.splitlines(), wanted.strip("\n").splitlines()
@@ -242,6 +261,10 @@ class ToolExecutor:
         # Set when files may have changed, so that a code search knows to refresh its index.
         self.changed = False
 
+    def disable(self, name: str) -> None:
+        """Remove a tool, so that calling it fails like calling one that never existed."""
+        self._handlers.pop(name, None)
+
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         handler = self._handlers.get(name)
         if handler is None:
@@ -325,9 +348,21 @@ class ToolExecutor:
         target = self.resolve(path)
         if not isinstance(content, str):
             raise ToolError("content must be text")
+        if syntax_problem(target, content) and not syntax_problem(target, unescape(content)):
+            content = unescape(content)
         self._write(target, path, content)
         line_count = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
-        return ToolResult(f"Wrote {line_count} lines to {self._display(target)}")
+        return self._written(f"Wrote {line_count} lines to", target, content)
+
+    def _written(self, action: str, target: Path, content: str) -> ToolResult:
+        """Report a write, and say so at once if it left a Python file that doesn't parse."""
+        message = f"{action} {self._display(target)}"
+        if problem := syntax_problem(target, content):
+            message += (
+                f"\n[DevPilot: the file is not valid Python now: {problem}. Read it and fix it "
+                "before you run the tests.]"
+            )
+        return ToolResult(message)
 
     def edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
         target = self.resolve(path)
@@ -348,8 +383,12 @@ class ToolExecutor:
             raise ToolError(
                 f"old_text appears {occurrences} times in {path}; include more context."
             )
-        self._write(target, path, original.replace(old_text, new_text, 1))
-        return ToolResult(f"Edited {self._display(target)}")
+        updated = original.replace(old_text, new_text, 1)
+        if syntax_problem(target, updated):
+            repaired = original.replace(old_text, unescape(new_text), 1)
+            updated = updated if syntax_problem(target, repaired) else repaired
+        self._write(target, path, updated)
+        return self._written("Edited", target, updated)
 
     def run_command(self, command: str, timeout: int | None = None) -> ToolResult:
         reason = check_command(command)

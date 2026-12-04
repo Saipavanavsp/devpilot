@@ -54,7 +54,7 @@ class CodingAgent(SpecialistAgent):
             # A repair is a small change; a model that needs longer is usually going in circles.
             max_steps=self._step_limit(repair=bool(diagnosis)),
             require_verified=True,
-            shell=True,
+            allow_shell=True,
             write_policy=self._keep_existing_tests,
         )
         changes = self.context.changes()

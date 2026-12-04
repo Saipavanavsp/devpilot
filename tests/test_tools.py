@@ -199,3 +199,79 @@ def test_truncate_middle_keeps_head_and_tail():
     assert truncated.startswith("a" * 25)
     assert truncated.endswith("b" * 25)
     assert "150 characters omitted" in truncated
+
+
+def test_secret_files_are_refused_and_printed_tokens_redacted(tmp_path, fake_sandbox):
+    (tmp_path / ".env").write_text("KEY=value\n")
+    (tmp_path / ".env.example").write_text("KEY=\n")
+    token = "ghp_" + "a" * 36
+    fake_sandbox.results.append(CommandResult(0, f"token: {token}"))
+    tools = ToolExecutor(tmp_path, fake_sandbox)
+
+    assert "credentials" in tools.execute("read_file", {"path": ".env"}).content
+    assert tools.execute("write_file", {"path": "x/id_rsa", "content": ""}).is_error
+    assert not tools.execute("read_file", {"path": ".env.example"}).is_error
+    assert token not in tools.execute("run_command", {"command": "env"}).content
+
+
+def test_git_directory_is_protected_in_any_case(tmp_path, fake_sandbox):
+    tools = ToolExecutor(tmp_path, fake_sandbox)
+
+    assert tools.execute("write_file", {"path": ".GIT/hooks/pre-commit", "content": "x"}).is_error
+
+
+def test_failed_edit_shows_the_closest_lines(tmp_path, fake_sandbox):
+    (tmp_path / "a.py").write_text("def f():\n    x = 1\n    return x\n")
+    tools = ToolExecutor(tmp_path, fake_sandbox)
+
+    missed = tools.execute(
+        "edit_file", {"path": "a.py", "old_text": "    x = 2\n    return x", "new_text": "y"}
+    )
+    done = tools.execute("edit_file", {"path": "a.py", "old_text": "gone", "new_text": "x = 1"})
+
+    assert "2|     x = 1\n3|     return x" in missed.content
+    assert "already contains" in done.content
+
+
+def test_write_policy_sees_the_resulting_content(tmp_path, fake_sandbox):
+    seen = []
+    (tmp_path / "a.txt").write_text("one two")
+    policy = lambda path, content: seen.append((path, content)) or "no"  # noqa: E731
+    tools = ToolExecutor(tmp_path, fake_sandbox, write_policy=policy)
+
+    result = tools.execute("edit_file", {"path": "a.txt", "old_text": "two", "new_text": "three"})
+
+    assert result.is_error and seen == [("a.txt", "one three")]
+    assert (tmp_path / "a.txt").read_text() == "one two"
+
+
+def test_large_files_are_not_read(tmp_path, fake_sandbox):
+    (tmp_path / "big.txt").write_text("x" * 5_000_001)
+
+    assert "too large" in ToolExecutor(tmp_path, fake_sandbox).execute(
+        "read_file", {"path": "big.txt"}
+    ).content  # fmt: skip
+
+
+def test_double_escaped_code_is_repaired_only_if_that_makes_it_valid(tmp_path, fake_sandbox):
+    tools = ToolExecutor(tmp_path, fake_sandbox)
+
+    tools.execute("write_file", {"path": "a.py", "content": "def f():\\n    return 1\\n"})
+    assert (tmp_path / "a.py").read_text() == "def f():\n    return 1\n"
+    tools.execute(
+        "edit_file", {"path": "a.py", "old_text": "return 1", "new_text": "x = 1\\n    return x"}
+    )
+    assert (tmp_path / "a.py").read_text() == "def f():\n    x = 1\n    return x\n"
+    valid = 'text = "a\\nb"\n'
+    tools.execute("write_file", {"path": "b.py", "content": valid})
+    assert (tmp_path / "b.py").read_text() == valid
+    tools.execute("write_file", {"path": "c.txt", "content": "a\\nb"})
+    assert (tmp_path / "c.txt").read_text() == "a\\nb"
+
+
+def test_broken_python_is_reported_right_after_the_write(tmp_path, fake_sandbox):
+    tools = ToolExecutor(tmp_path, fake_sandbox)
+
+    result = tools.execute("write_file", {"path": "a.py", "content": "def f(:\n"})
+
+    assert not result.is_error and "not valid Python" in result.content

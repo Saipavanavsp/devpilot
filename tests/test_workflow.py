@@ -272,7 +272,9 @@ def test_tester_cannot_touch_the_implementation_or_existing_tests(harness):
     h.run(h.submit())
 
     tester = provider.conversations[1]
-    assert [output.is_error for output in tester.outputs[:3]] == [True, True, True]
+    assert [output.is_error for output in tester.outputs[:4]] == [True] * 4
+    assert tester.outputs[3].content == "Unknown tool: run_command"
+    assert not any("echo x" in command for box in h.sandboxes for command in box.commands)
     assert (h.project / "tests" / "test_calc.py").read_text() == TESTS
     assert "a + b" in (h.project / "calc.py").read_text()
 

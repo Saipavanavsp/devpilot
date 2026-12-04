@@ -1,0 +1,117 @@
+# PostgreSQL with pgvector, Redis, the web server and a worker. See docs/DEPLOYMENT.md.
+#
+#   cp .env.example .env      # then set the four variables marked as required below
+#   docker compose up -d --build
+
+name: devpilot
+
+x-devpilot: &devpilot
+  build: .
+  image: devpilot:2.0.0
+  restart: unless-stopped
+  environment: &environment
+    DEVPILOT_DATABASE_URL: postgresql://devpilot:${POSTGRES_PASSWORD:?required}@postgres:5432/devpilot
+    DEVPILOT_REDIS_URL: redis://redis:6379/0
+    DEVPILOT_SECRET_KEY: ${DEVPILOT_SECRET_KEY:?required, at least 32 characters}
+    DEVPILOT_WEB_TOKEN: ${DEVPILOT_WEB_TOKEN:?required, at least 16 characters}
+    DEVPILOT_WEB_ALLOWED_HOSTS: ${DEVPILOT_WEB_ALLOWED_HOSTS:-localhost}
+    DEVPILOT_WEB_ALLOWED_REPOS: ${DEVPILOT_WEB_ALLOWED_REPOS:-}
+    DEVPILOT_LEGACY_API: "false"
+    DEVPILOT_PROVIDER: ${DEVPILOT_PROVIDER:-anthropic}
+    DEVPILOT_MODEL: ${DEVPILOT_MODEL:-}
+    DEVPILOT_EMBEDDING_PROVIDER: ${DEVPILOT_EMBEDDING_PROVIDER:-hash}
+    DEVPILOT_WEB_MAX_JOBS: ${DEVPILOT_WEB_MAX_JOBS:-2}
+    DEVPILOT_MAX_COST_USD: ${DEVPILOT_MAX_COST_USD:-2.00}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+    GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    OLLAMA_URL: ${OLLAMA_URL:-http://localhost:11434}
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: devpilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      POSTGRES_DB: devpilot
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devpilot"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Only notifications and rate-limit counters live here, so nothing is written to disk.
+    command: ["redis-server", "--save", "", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  web:
+    <<: *devpilot
+    ports:
+      - "127.0.0.1:${DEVPILOT_PORT:-8000}:8000"
+    environment:
+      <<: *environment
+      DEVPILOT_RUNS_DIR: /data/runs
+    read_only: true
+    tmpfs: [/tmp, /data]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Lets the unprivileged worker write to the data directory, then exits.
+  data-permissions:
+    image: redis:7-alpine
+    user: root
+    entrypoint: ["chown", "10001:10001", "/data"]
+    network_mode: none
+    volumes:
+      - type: bind
+        source: ${DEVPILOT_DATA_DIR:-/var/lib/devpilot}
+        target: /data
+        bind:
+          create_host_path: true
+
+  # The worker starts sandbox containers, so it needs the Docker socket. That is equal to root on
+  # the host: keep it on a machine of its own for untrusted users, and never expose it.
+  worker:
+    <<: *devpilot
+    command: ["worker"]
+    # The group that owns /var/run/docker.sock. On a Linux host: stat -c %g /var/run/docker.sock
+    group_add: ["${DOCKER_GID:-0}"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      data-permissions:
+        condition: service_completed_successfully
+    environment:
+      <<: *environment
+      # The Docker daemon resolves mounts on the host, so this path must be the same in both places.
+      DEVPILOT_RUNS_DIR: ${DEVPILOT_DATA_DIR:-/var/lib/devpilot}/runs
+      DEVPILOT_WORKSPACE_DIR: ${DEVPILOT_DATA_DIR:-/var/lib/devpilot}/workspace
+      TMPDIR: ${DEVPILOT_DATA_DIR:-/var/lib/devpilot}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ${DEVPILOT_DATA_DIR:-/var/lib/devpilot}
+        target: ${DEVPILOT_DATA_DIR:-/var/lib/devpilot}
+        bind:
+          create_host_path: true
+    healthcheck:
+      disable: true
+    stop_grace_period: 90s
+
+volumes:
+  postgres:

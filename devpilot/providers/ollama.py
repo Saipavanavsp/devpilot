@@ -20,7 +20,8 @@ REQUEST_TIMEOUT_SECONDS = 900
 MAX_OUTPUT_TOKENS = 8_192
 # Small models sometimes never close a JSON list. Cutting them off early makes the retry cheap.
 MAX_JSON_TOKENS = 2_048
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# host.docker.internal is this machine as seen from a container.
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
 # Rough size of a token in source code, used to keep a conversation inside the context window.
 CHARS_PER_TOKEN = 3.2
 KEPT_TOOL_RESULTS = 3

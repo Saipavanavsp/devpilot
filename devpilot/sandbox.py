@@ -4,6 +4,7 @@ import io
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import tomllib
@@ -34,12 +35,15 @@ PYTEST_VERSION = "9.1.1"
 ANALYSIS_TOOLS = ("pytest-cov==7.1.0", "ruff==0.17.0", "bandit==1.9.4")
 SEMGREP_TOOL = "semgrep==1.170.0"
 
+UNPRIVILEGED_ID = 1000
 LABEL = "devpilot.sandbox"
 CREATED_LABEL = "devpilot.created"
 # A command's output is streamed and capped, so `yes` can't fill the host's memory.
 MAX_OUTPUT_BYTES = 4_000_000
 MAX_FILE_BYTES = 1_000_000_000
 
+CONTAINER_TMP = "/tmp"  # nosec B108: a tmpfs inside the throwaway container
+CONTAINER_ENV = {"HOME": CONTAINER_TMP, "PYTHONDONTWRITEBYTECODE": "1"}
 DEPS_DIR = "/opt/devpilot-deps"
 DEPS_VENV = f"{DEPS_DIR}/venv"
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -171,9 +175,27 @@ def remove_stale_containers(
 def _container_user() -> str:
     # Matching the host uid keeps files created in the mounted workspace owned by the user on Linux.
     # Docker Desktop on Windows/macOS maps ownership itself, so any unprivileged uid works there.
-    if hasattr(os, "getuid"):
+    if sys.platform != "win32" and os.getuid() != 0:
         return f"{os.getuid()}:{os.getgid()}"
-    return "1000:1000"
+    return f"{UNPRIVILEGED_ID}:{UNPRIVILEGED_ID}"
+
+
+def _hand_over(root: Path) -> None:
+    """If DevPilot itself runs as root, give the sandbox user the files it has to change.
+
+    Agent commands never run as root, not even in a container, and .git stays out of their reach.
+    """
+    if sys.platform == "win32" or os.getuid() != 0:
+        return
+    os.chown(root, UNPRIVILEGED_ID, UNPRIVILEGED_ID)
+    for dirpath, dirnames, filenames in os.walk(root):
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        for name in [*dirnames, *filenames]:
+            with contextlib.suppress(OSError):
+                os.chown(
+                    Path(dirpath) / name, UNPRIVILEGED_ID, UNPRIVILEGED_ID, follow_symlinks=False
+                )
 
 
 class DockerSandbox:
@@ -224,13 +246,14 @@ class DockerSandbox:
         if self._container is not None:
             return
         image = self._ensure_image()
+        _hand_over(self.workspace)
         volumes = {str(self.workspace): {"bind": WORKDIR, "mode": "rw"}}
         git_dir = self.workspace / ".git"
         if git_dir.exists():
             # Git runs on the host (commit, push), so a writable .git would let code in the
             # container plant hooks or config that the host then executes.
             volumes[str(git_dir)] = {"bind": f"{WORKDIR}/.git", "mode": "ro"}
-        environment = {"HOME": "/tmp", "PYTHONDONTWRITEBYTECODE": "1"}
+        environment = dict(CONTAINER_ENV)
         deps_dir = self._install_dependencies(image) if self.install_dependencies else None
         if deps_dir is not None:
             volumes[str(deps_dir)] = {"bind": DEPS_DIR, "mode": "ro"}
@@ -254,7 +277,7 @@ class DockerSandbox:
         return {
             "user": _container_user(),
             "read_only": True,
-            "tmpfs": {"/tmp": "rw,exec,size=512m"},
+            "tmpfs": {CONTAINER_TMP: "rw,exec,size=512m"},
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges"],
             "mem_limit": self.memory_limit,
@@ -279,6 +302,7 @@ class DockerSandbox:
         if not sources:
             return None
         self._deps_dir = Path(tempfile.mkdtemp(prefix="devpilot-deps-"))
+        _hand_over(self._deps_dir)
         script = (
             f"python -m venv --copies --system-site-packages {DEPS_VENV} && "
             f'exec {DEPS_VENV}/bin/pip install --no-cache-dir --disable-pip-version-check "$@"'
@@ -293,7 +317,7 @@ class DockerSandbox:
                 str(self._deps_dir): {"bind": DEPS_DIR, "mode": "rw"},
             },
             working_dir=WORKDIR,
-            environment={"HOME": "/tmp", "PYTHONDONTWRITEBYTECODE": "1"},
+            environment=dict(CONTAINER_ENV),
             network_mode="bridge",
             **self._hardening(),
         )

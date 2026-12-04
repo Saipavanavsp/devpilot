@@ -72,6 +72,15 @@ def test_failure_categories(line, category):
     assert analyse_log(FailedJobInfo("j", "", text)).category == category
 
 
+def test_type_checker_errors_are_recognised():
+    line = "src/app.py:12: error: Incompatible types in assignment  [assignment]"
+    text = log("##[group]Run mypy", line, "##[error]Process completed with exit code 1.")
+
+    job = analyse_log(FailedJobInfo("typing", "", text))
+
+    assert (job.category, job.errors[0], job.files) == ("lint", line, ["src/app.py"])
+
+
 def test_unusual_logs_do_not_crash():
     assert analyse_log(FailedJobInfo("j", "s", "")).errors == []
     assert analyse_log(FailedJobInfo("j", "s", "no markers at all")).excerpt == "no markers at all"

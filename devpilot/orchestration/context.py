@@ -129,7 +129,9 @@ class RunContext:
             timeout=self.settings.command_timeout,
         )
 
-    def tools(self, write_policy: WritePolicy | None = None) -> ToolExecutor:
+    def tools(
+        self, write_policy: WritePolicy | None = None, *, allow_shell: bool = True
+    ) -> ToolExecutor:
         def search_code(query: str, path_prefix: str | None = None) -> ToolResult:
             if executor.changed:
                 self.index()
@@ -144,11 +146,14 @@ class RunContext:
             write_policy=write_policy,
             extra_handlers={"search_code": search_code},
         )
+        if not allow_shell:
+            # Not offering the tool isn't enough: a model can call it anyway.
+            executor.disable("run_command")
         return executor
 
-    def tool_specs(self, *, shell: bool = True) -> list[dict[str, Any]]:
+    def tool_specs(self, *, allow_shell: bool = True) -> list[dict[str, Any]]:
         """Without the shell, the write policy of an agent can't be bypassed."""
-        specs = [spec for spec in TOOL_SPECS if shell or spec["name"] != "run_command"]
+        specs = [spec for spec in TOOL_SPECS if allow_shell or spec["name"] != "run_command"]
         return [*specs[:-1], SEARCH_TOOL, specs[-1]]
 
     def _search_code(self, query: str, path_prefix: str | None) -> ToolResult:

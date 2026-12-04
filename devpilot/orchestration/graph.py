@@ -46,7 +46,8 @@ from devpilot.providers.errors import TransientProviderError
 from devpilot.providers.managed import BudgetExceededError
 
 Update = dict[str, Any]
-Node = Callable[[EngineeringState], Update]
+# Typed loosely because LangGraph's overloads don't accept a plain callable type.
+Node = Any
 
 # Which agent each node belongs to, for the log and the dashboard.
 NODE_AGENTS = {
@@ -309,8 +310,10 @@ class Workflow:
         changes = self.context.changes()
         if self.context.code_fingerprint(changes) != state["reviewed_code"]:
             return outcome("unverified", "The workspace changed after it was verified.")
-        assert self.context.publisher is not None
-        publication = self.context.publisher.publish(dict(state), changes)
+        publisher = self.context.publisher
+        if publisher is None:
+            return outcome("failed", "Publishing is not configured any more (no GitHub token).")
+        publication = publisher.publish(dict(state), changes)
         self.context.log.event("published", publication)
         return {"publication": publication} | outcome("finished", "The change was published.")
 

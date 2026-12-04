@@ -49,18 +49,18 @@ class SpecialistAgent:
         *,
         max_steps: int,
         require_verified: bool,
-        shell: bool,
+        allow_shell: bool,
         write_policy: WritePolicy | None = None,
     ) -> AgentResult:
         context = self.context
         agent = Agent(
             self.provider,
             context.settings,
-            context.tools(write_policy),
+            context.tools(write_policy, allow_shell=allow_shell),
             context.log,
             name=self.name,
             system_prompt=f"{system_prompt}\n\n{UNTRUSTED_NOTE}",
-            tool_specs=context.tool_specs(shell=shell),
+            tool_specs=context.tool_specs(allow_shell=allow_shell),
             max_steps=max_steps,
             budget=self.provider.budget,
             should_stop=context.should_stop,

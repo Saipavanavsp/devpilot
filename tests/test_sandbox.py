@@ -136,6 +136,25 @@ def test_start_mounts_only_the_workspace_with_hardening(tmp_path, fake_client):
     assert kwargs["pids_limit"] > 0
 
 
+def test_commands_never_run_as_root(tmp_path, fake_client, monkeypatch):
+    monkeypatch.setattr("devpilot.sandbox.sys.platform", "linux")
+    monkeypatch.setattr("devpilot.sandbox.os.getuid", lambda: 0, raising=False)
+    owners = {}
+    monkeypatch.setattr(
+        "devpilot.sandbox.os.chown",
+        lambda path, uid, gid, **_: owners.update({Path(path).name: uid}),
+        raising=False,
+    )
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("")
+    (tmp_path / "a.py").write_text("")
+
+    DockerSandbox(tmp_path, client=fake_client).start()
+
+    assert fake_client.containers.run.call_args.kwargs["user"] == "1000:1000"
+    assert owners == {tmp_path.name: 1000, "a.py": 1000}
+
+
 def test_git_directory_is_mounted_read_only(tmp_path, fake_client):
     (tmp_path / ".git").mkdir()
 
