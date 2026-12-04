@@ -10,10 +10,12 @@ from typing import Any
 
 from devpilot.safety import check_command
 from devpilot.sandbox import WORKDIR, CommandResult, Sandbox
+from devpilot.secretscan import is_secret_file, redact
 
 MAX_OUTPUT_CHARS = 12_000
 MAX_READ_CHARS = 40_000
 MAX_LISTED_FILES = 500
+MAX_TEXT_FILE_BYTES = 5_000_000
 MAX_HASHED_FILE_BYTES = 2_000_000
 IGNORED_DIRS = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".venv", "node_modules"}
 DEFAULT_TEST_COMMAND = "python -m pytest -q"
@@ -117,6 +119,10 @@ class ToolError(Exception):
     pass
 
 
+# Returns why a file (relative path) may not be written, or None if it may.
+WritePolicy = Callable[[str], str | None]
+
+
 @dataclass(frozen=True)
 class ToolResult:
     content: str
@@ -190,6 +196,8 @@ class ToolExecutor:
         command_timeout: int = 120,
         test_command: str = DEFAULT_TEST_COMMAND,
         untracked_dirs: Iterable[Path] = (),
+        write_policy: WritePolicy | None = None,
+        extra_handlers: dict[str, Callable[..., "ToolResult"]] | None = None,
     ) -> None:
         self.workspace = workspace.resolve()
         # Changes here don't invalidate a test run (e.g. the run log, written every step).
@@ -208,14 +216,18 @@ class ToolExecutor:
             "run_command": self.run_command,
             "run_tests": self.run_tests,
             "finish": self.finish,
+            **(extra_handlers or {}),
         }
+        self.write_policy = write_policy
 
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         handler = self._handlers.get(name)
         if handler is None:
             return ToolResult(f"Unknown tool: {name}", is_error=True)
         try:
-            return handler(**arguments)
+            result = handler(**arguments)
+            # Credentials printed by a command or found in a file must not reach a model or a log.
+            return ToolResult(redact(result.content), result.is_error)
         except TypeError as exc:
             return ToolResult(f"Invalid arguments for {name}: {exc}", is_error=True)
         except (ToolError, OSError) as exc:
@@ -230,9 +242,28 @@ class ToolExecutor:
         candidate = (self.workspace / relative).resolve()
         if not candidate.is_relative_to(self.workspace):
             raise ToolError(f"Path {path!r} is outside the workspace.")
-        if ".git" in candidate.relative_to(self.workspace).parts:
+        parts = [part.lower() for part in candidate.relative_to(self.workspace).parts]
+        if ".git" in parts:
             raise ToolError("The .git directory is managed by DevPilot and cannot be accessed.")
+        if is_secret_file(candidate.name):
+            raise ToolError(f"{path} usually holds credentials, so agents can't access it.")
         return candidate
+
+    def _writable(self, path: str) -> Path:
+        target = self.resolve(path)
+        reason = self.write_policy(self._display(target)) if self.write_policy else None
+        if reason:
+            raise ToolError(f"You may not write {path}: {reason}")
+        return target
+
+    @staticmethod
+    def _read_text(target: Path, path: str, errors: str = "strict") -> str:
+        if target.stat().st_size > MAX_TEXT_FILE_BYTES:
+            raise ToolError(f"{path} is too large to read ({target.stat().st_size} bytes).")
+        try:
+            return target.read_text(encoding="utf-8", errors=errors)
+        except UnicodeDecodeError as exc:
+            raise ToolError(f"{path} is not a UTF-8 text file.") from exc
 
     def _display(self, path: Path) -> str:
         return path.relative_to(self.workspace).as_posix() or "."
@@ -259,7 +290,7 @@ class ToolExecutor:
         target = self.resolve(path)
         if not target.is_file():
             raise ToolError(f"File not found: {path}")
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = self._read_text(target, path, errors="replace").splitlines()
         start = max(start_line or 1, 1)
         end = min(end_line or len(lines), len(lines))
         numbered = "\n".join(f"{n}| {lines[n - 1]}" for n in range(start, end + 1))
@@ -268,17 +299,17 @@ class ToolExecutor:
         return ToolResult(numbered or "(empty file)")
 
     def write_file(self, path: str, content: str) -> ToolResult:
-        target = self.resolve(path)
+        target = self._writable(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8", newline="\n")
         line_count = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
         return ToolResult(f"Wrote {line_count} lines to {self._display(target)}")
 
     def edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
-        target = self.resolve(path)
+        target = self._writable(path)
         if not target.is_file():
             raise ToolError(f"File not found: {path}")
-        original = target.read_text(encoding="utf-8")
+        original = self._read_text(target, path)
         occurrences = original.count(old_text) if old_text else 0
         if occurrences == 0:
             raise ToolError(

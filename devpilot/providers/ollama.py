@@ -12,12 +12,17 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from devpilot.providers.base import ModelTurn, ProviderError, ToolCall, ToolOutput, ToolSpec
+from devpilot.providers.errors import ProviderUnavailableError
 from devpilot.usage import Usage
 
 # Local generation is slow on laptops, especially the first request while the model loads.
 REQUEST_TIMEOUT_SECONDS = 900
 MAX_OUTPUT_TOKENS = 8_192
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# Rough size of a token in source code, used to keep a conversation inside the context window.
+CHARS_PER_TOKEN = 3.2
+KEPT_TOOL_RESULTS = 3
+ELIDED = "[older tool output removed to save context; call the tool again if you need it]"
 
 Post = Callable[[str, dict[str, Any]], dict[str, Any]]
 
@@ -56,9 +61,10 @@ def http_post(base_url: str) -> Post:
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:500]
             hint = f" Run `ollama pull {body.get('model')}`." if exc.code == 404 else ""
-            raise ProviderError(f"Ollama returned HTTP {exc.code}: {detail}{hint}") from exc
+            kind = ProviderUnavailableError if exc.code >= 500 else ProviderError
+            raise kind(f"Ollama returned HTTP {exc.code}: {detail}{hint}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise ProviderError(
+            raise ProviderUnavailableError(
                 f"Cannot reach Ollama at {base_url} ({exc}). Is it running (`ollama serve`)?"
             ) from exc
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -161,7 +167,26 @@ class OllamaConversation:
             {"role": "user", "content": message},
         ]
 
+    def _fit_context(self) -> None:
+        """Drop the oldest tool results before Ollama silently drops the instructions instead."""
+        reserved = MAX_OUTPUT_TOKENS + len(json.dumps(self.tools)) / CHARS_PER_TOKEN
+        limit = max(self.provider.num_ctx - reserved, self.provider.num_ctx / 4) * CHARS_PER_TOKEN
+
+        def size(message: dict[str, Any]) -> int:
+            calls = message.get("tool_calls")
+            return len(message["content"]) + (len(json.dumps(calls, default=str)) if calls else 0)
+
+        total = sum(size(message) for message in self.messages)
+        results = [m for m in self.messages if m["role"] == "tool"]
+        for message in results[:-KEPT_TOOL_RESULTS]:
+            if total <= limit:
+                return
+            if len(message["content"]) > len(ELIDED):
+                total -= len(message["content"]) - len(ELIDED)
+                message["content"] = ELIDED
+
     def send(self) -> ModelTurn:
+        self._fit_context()
         response = self.provider.chat(self.messages, tools=self.tools, think=self.provider.think)
         message = _message(response)
         self.messages.append(

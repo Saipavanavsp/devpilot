@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -6,13 +7,17 @@ import pytest
 from docker.errors import DockerException, ImageNotFound
 
 from devpilot.sandbox import (
+    ANALYSIS_TOOLS,
+    CREATED_LABEL,
     DEFAULT_BASE_IMAGE,
     DEPS_DIR,
     PYTEST_VERSION,
     WORKDIR,
     DockerSandbox,
     SandboxError,
+    collect_output,
     dependency_sources,
+    remove_stale_containers,
     sandbox_image_tag,
 )
 
@@ -22,7 +27,9 @@ def fake_client():
     client = MagicMock()
     client.images.get.return_value = MagicMock()
     container = MagicMock()
-    container.exec_run.return_value = (0, b"hello\n")
+    client.api.exec_create.return_value = {"Id": "exec-1"}
+    client.api.exec_start.return_value = iter([b"hel", b"lo\n"])
+    client.api.exec_inspect.return_value = {"ExitCode": 0}
     client.containers.run.return_value = container
     return client
 
@@ -162,7 +169,7 @@ def test_run_wraps_command_with_timeout(tmp_path, fake_client):
 
     result = sandbox.run("echo hello")
 
-    argv = fake_client.containers.run.return_value.exec_run.call_args.args[0]
+    argv = fake_client.api.exec_create.call_args.args[1]
     assert argv[:4] == ["timeout", "-k", "5", "30"]
     assert argv[-1] == "echo hello"
     assert result.exit_code == 0
@@ -171,7 +178,8 @@ def test_run_wraps_command_with_timeout(tmp_path, fake_client):
 
 
 def test_run_reports_timeout(tmp_path, fake_client):
-    fake_client.containers.run.return_value.exec_run.return_value = (124, b"")
+    fake_client.api.exec_start.return_value = iter([])
+    fake_client.api.exec_inspect.return_value = {"ExitCode": 124}
     sandbox = DockerSandbox(tmp_path, client=fake_client)
     sandbox.start()
 
@@ -179,6 +187,39 @@ def test_run_reports_timeout(tmp_path, fake_client):
 
     assert result.timed_out
     assert "timed out after 2s" in result.output
+
+
+def test_output_is_capped_keeping_head_and_tail():
+    chunks = (bytes([65 + n % 26]) * 1000 for n in range(10_000))
+
+    text = collect_output(chunks, limit=10_000)
+
+    assert len(text) < 10_100
+    assert text.startswith("A" * 1000)
+    assert text.endswith(chr(65 + 9_999 % 26) * 1000)
+    assert "9990000 bytes of output dropped" in text
+    assert collect_output([b"ab", b"cd"], limit=100) == "abcd"
+
+
+def test_analysis_tools_get_their_own_image(tmp_path, fake_client):
+    fake_client.images.get.side_effect = ImageNotFound("missing")
+
+    DockerSandbox(tmp_path, client=fake_client, tools=ANALYSIS_TOOLS).start()
+
+    build_kwargs = fake_client.images.build.call_args.kwargs
+    assert build_kwargs["tag"] != sandbox_image_tag(DEFAULT_BASE_IMAGE)
+    assert "ruff==" in build_kwargs["fileobj"].getvalue().decode()
+
+
+def test_stale_containers_are_removed(fake_client):
+    old, new = MagicMock(), MagicMock()
+    old.labels = {CREATED_LABEL: "1000"}
+    new.labels = {CREATED_LABEL: str(int(time.time()))}
+    fake_client.containers.list.return_value = [old, new]
+
+    assert remove_stale_containers(fake_client) == 1
+    old.remove.assert_called_once_with(force=True)
+    new.remove.assert_not_called()
 
 
 def test_run_before_start_raises(tmp_path, fake_client):
@@ -223,6 +264,10 @@ def test_real_container_isolation(tmp_path: Path):
         connect = "python -c 'import socket; socket.create_connection((\"1.1.1.1\", 53), 3)'"
         assert sandbox.run(connect).exit_code != 0
         assert sandbox.run("sleep 30", timeout=2).timed_out
+        assert sandbox.run("id -u").output.strip() != "0"
+        assert len(sandbox.run("yes | head -c 50000000").output) < 4_100_000
+        usage = sandbox.resource_usage()
+        assert usage.peak_memory_bytes and usage.cpu_seconds
 
     assert (tmp_path / "out.txt").read_text().strip() == "made"
 

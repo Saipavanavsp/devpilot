@@ -1,3 +1,6 @@
+from collections.abc import Callable
+from dataclasses import replace
+
 from devpilot.config import Settings
 from devpilot.providers.base import (
     Conversation,
@@ -7,6 +10,7 @@ from devpilot.providers.base import (
     ToolCall,
     ToolOutput,
 )
+from devpilot.providers.managed import Budget, CallRecord, ManagedProvider, Target
 
 __all__ = [
     "Conversation",
@@ -15,6 +19,7 @@ __all__ = [
     "ProviderError",
     "ToolCall",
     "ToolOutput",
+    "make_managed_provider",
     "make_provider",
 ]
 
@@ -35,3 +40,21 @@ def make_provider(settings: Settings) -> Provider:
     from devpilot.providers.claude import ClaudeProvider
 
     return ClaudeProvider.from_key(api_key, settings.model, settings.effort)
+
+
+def make_managed_provider(
+    settings: Settings,
+    budget: Budget,
+    on_call: Callable[[CallRecord], None] | None = None,
+    provider: Provider | None = None,
+) -> ManagedProvider:
+    """The configured provider, plus the fallback if (and only if) the user configured one."""
+    targets = [Target(settings.provider, settings.model, provider or make_provider(settings))]
+    if settings.fallback_provider and settings.fallback_model:
+        other = replace(
+            settings, provider=settings.fallback_provider, model=settings.fallback_model
+        )
+        targets.append(Target(other.provider, other.model, make_provider(other)))
+    return ManagedProvider(
+        targets, budget, max_retries=settings.provider_max_retries, on_call=on_call
+    )

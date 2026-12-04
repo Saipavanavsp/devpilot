@@ -1,8 +1,10 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from devpilot.config import Settings
 from devpilot.providers import ModelTurn, Provider, ToolCall, ToolOutput
+from devpilot.providers.managed import Budget
 from devpilot.runlog import RunLog
 from devpilot.sandbox import WORKDIR
 from devpilot.tools import TOOL_SPECS, ToolExecutor, ToolResult
@@ -76,23 +78,40 @@ class Agent:
         tools: ToolExecutor,
         log: RunLog,
         usage: Usage | None = None,
+        *,
+        name: str = "agent",
+        system_prompt: str | None = None,
+        tool_specs: list[dict[str, Any]] | None = None,
+        max_steps: int | None = None,
+        budget: Budget | None = None,
+        should_stop: Callable[[], bool] = lambda: False,
     ) -> None:
         self.provider = provider
         self.settings = settings
         self.tools = tools
         self.log = log
         self.usage = usage or Usage()
-        self.system_prompt = SYSTEM_PROMPT.format(
+        self.name = name
+        self.system_prompt = (system_prompt or SYSTEM_PROMPT).format(
             network_note=NETWORK_ON if settings.sandbox_network else NETWORK_OFF
         )
+        self.tool_specs = TOOL_SPECS if tool_specs is None else tool_specs
+        self.max_steps = max_steps or settings.max_steps
+        # In a multi-agent task the managed provider records usage in a budget shared by all agents.
+        self.budget = budget
+        self.should_stop = should_stop
         self._unverified_finishes = 0
         self._last_finish_summary = ""
 
     @property
     def cost(self) -> float:
+        if self.budget is not None:
+            return self.budget.cost_usd
         return self.usage.cost(self.settings.price)
 
     def _over_budget(self) -> bool:
+        if self.budget is not None:
+            return self.budget.exceeded
         return (
             self.cost >= self.settings.max_cost_usd
             or self.usage.total_tokens >= self.settings.max_tokens
@@ -102,14 +121,16 @@ class Agent:
         plan_text = "\n".join(f"{i}. {step}" for i, step in enumerate(plan, start=1))
         conversation = self.provider.start(
             self.system_prompt,
-            TOOL_SPECS,
+            self.tool_specs,
             f"<task>\n{task}\n</task>\n\n<plan>\n{plan_text}\n</plan>",
         )
         nudged = False
         self._unverified_finishes = 0
         self._last_finish_summary = ""
 
-        for step in range(1, self.settings.max_steps + 1):
+        for step in range(1, self.max_steps + 1):
+            if self.should_stop():
+                return self._result("cancelled", "Stopped: the run was cancelled.", step - 1)
             if self._over_budget():
                 return self._result("budget_exceeded", "Stopped: run budget exhausted.", step - 1)
 
@@ -149,9 +170,7 @@ class Agent:
                 summary = self._last_finish_summary or "Finished without passing tests."
                 return self._result("unverified", summary, step)
 
-        return self._result(
-            "max_steps", f"Stopped after {self.settings.max_steps} steps.", self.settings.max_steps
-        )
+        return self._result("max_steps", f"Stopped after {self.max_steps} steps.", self.max_steps)
 
     def _run_tools(self, turn: ModelTurn) -> list[ToolOutput]:
         outputs: list[ToolOutput] = []
@@ -179,6 +198,7 @@ class Agent:
         self.log.add_step(
             {
                 "step": step,
+                "agent": self.name,
                 "thought": _clip(turn.text, LOGGED_TEXT_LIMIT),
                 "tool_calls": [self._loggable_call(o.call, o) for o in outputs],
                 "tokens": turn.usage.to_dict(),

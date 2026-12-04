@@ -7,6 +7,8 @@ from dotenv import load_dotenv
 from devpilot.sandbox import DEFAULT_BASE_IMAGE
 
 PROVIDERS = {"anthropic", "gemini", "ollama"}
+EMBEDDING_PROVIDERS = {"hash", "ollama", "gemini", "sentence-transformers"}
+SEVERITIES = ("low", "medium", "high", "critical")
 DEFAULT_MODELS = {
     "anthropic": "claude-sonnet-5-5",
     "gemini": "gemini-3.6-flash",
@@ -71,6 +73,48 @@ class Settings:
     web_runs_per_hour: int = 20
     web_allowed_repos: tuple[str, ...] = ()
     web_allowed_hosts: tuple[str, ...] = ()
+    # Multi-agent workflow.
+    max_repair_iterations: int = 3
+    max_plan_attempts: int = 2
+    require_plan_approval: bool = False
+    generate_tests: bool = True
+    block_severity: str = "high"
+    # Explicit opt-in: a fallback sends the repository's code to a second provider.
+    fallback_provider: str | None = None
+    fallback_model: str | None = None
+    provider_max_retries: int = 2
+    # Repository index and engineering memory.
+    embedding_provider: str = "hash"
+    embedding_model: str | None = None
+    retrieval_token_budget: int = 6_000
+    # None means "unless the provider is local": the audit sends package names to osv.dev.
+    dependency_audit: bool | None = None
+    # Sandbox limits.
+    sandbox_memory: str = "1g"
+    sandbox_cpus: float = 2.0
+    sandbox_pids: int = 256
+    sandbox_semgrep: bool = False
+    # Persistence and the multi-user server. URLs can carry passwords.
+    database_url: str | None = field(default=None, repr=False)
+    redis_url: str | None = field(default=None, repr=False)
+    secret_key: str | None = field(default=None, repr=False)
+    allow_registration: bool = False
+    session_hours: int = 12
+    local_repos_dir: Path | None = None
+    legacy_api: bool = True
+    log_json: bool = False
+
+    @property
+    def resolved_database_url(self) -> str:
+        if self.database_url:
+            return self.database_url
+        return f"sqlite:///{(self.runs_dir.resolve() / 'devpilot.db').as_posix()}"
+
+    @property
+    def audit_dependencies(self) -> bool:
+        if self.dependency_audit is None:
+            return self.provider != "ollama"
+        return self.dependency_audit
 
     def require_api_key(self) -> str:
         if self.provider == "ollama":
@@ -89,19 +133,26 @@ class Settings:
 
     @property
     def price(self) -> ModelPrice:
-        if self.provider == "ollama":
-            return FREE_PRICE
-        return MODEL_PRICES.get(self.model, FALLBACK_PRICE)
+        return price_for(self.provider, self.model)
 
 
-def _int(name: str, default: int) -> int:
+def price_for(provider: str, model: str) -> ModelPrice:
+    if provider == "ollama":
+        return FREE_PRICE
+    return MODEL_PRICES.get(model, FALLBACK_PRICE)
+
+
+def _int(name: str, default: int, minimum: int | None = None) -> int:
     raw = os.environ.get(name)
     if raw is None or raw == "":
         return default
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError as exc:
         raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{name} must be at least {minimum}, got {value}")
+    return value
 
 
 def _float(name: str, default: float) -> float:
@@ -142,6 +193,11 @@ def load_settings(env_file: str | Path | None = ".env") -> Settings:
         load_dotenv(env_file, override=False)
 
     provider = _choice("DEVPILOT_PROVIDER", "anthropic", PROVIDERS)
+    fallback = os.environ.get("DEVPILOT_FALLBACK_PROVIDER") or None
+    if fallback:
+        fallback = _choice("DEVPILOT_FALLBACK_PROVIDER", fallback, PROVIDERS)
+    audit = os.environ.get("DEVPILOT_DEPENDENCY_AUDIT")
+    local_repos = os.environ.get("DEVPILOT_LOCAL_REPOS_DIR")
     return Settings(
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY") or None,
         github_token=os.environ.get("GITHUB_TOKEN") or None,
@@ -165,4 +221,29 @@ def load_settings(env_file: str | Path | None = ".env") -> Settings:
         web_runs_per_hour=_int("DEVPILOT_WEB_RUNS_PER_HOUR", 20),
         web_allowed_repos=_list("DEVPILOT_WEB_ALLOWED_REPOS"),
         web_allowed_hosts=_list("DEVPILOT_WEB_ALLOWED_HOSTS"),
+        max_repair_iterations=_int("DEVPILOT_MAX_REPAIR_ITERATIONS", 3, minimum=0),
+        max_plan_attempts=_int("DEVPILOT_MAX_PLAN_ATTEMPTS", 2, minimum=1),
+        require_plan_approval=_bool("DEVPILOT_REQUIRE_PLAN_APPROVAL", False),
+        generate_tests=_bool("DEVPILOT_GENERATE_TESTS", True),
+        block_severity=_choice("DEVPILOT_BLOCK_SEVERITY", "high", set(SEVERITIES)),
+        fallback_provider=fallback,
+        fallback_model=os.environ.get("DEVPILOT_FALLBACK_MODEL")
+        or (DEFAULT_MODELS[fallback] if fallback else None),
+        provider_max_retries=_int("DEVPILOT_PROVIDER_MAX_RETRIES", 2, minimum=0),
+        embedding_provider=_choice("DEVPILOT_EMBEDDING_PROVIDER", "hash", EMBEDDING_PROVIDERS),
+        embedding_model=os.environ.get("DEVPILOT_EMBEDDING_MODEL") or None,
+        retrieval_token_budget=_int("DEVPILOT_RETRIEVAL_TOKEN_BUDGET", 6_000, minimum=500),
+        dependency_audit=_bool("DEVPILOT_DEPENDENCY_AUDIT", False) if audit else None,
+        sandbox_memory=os.environ.get("DEVPILOT_SANDBOX_MEMORY") or "1g",
+        sandbox_cpus=_float("DEVPILOT_SANDBOX_CPUS", 2.0),
+        sandbox_pids=_int("DEVPILOT_SANDBOX_PIDS", 256, minimum=16),
+        sandbox_semgrep=_bool("DEVPILOT_SANDBOX_SEMGREP", False),
+        database_url=os.environ.get("DEVPILOT_DATABASE_URL") or None,
+        redis_url=os.environ.get("DEVPILOT_REDIS_URL") or None,
+        secret_key=os.environ.get("DEVPILOT_SECRET_KEY") or None,
+        allow_registration=_bool("DEVPILOT_ALLOW_REGISTRATION", False),
+        session_hours=_int("DEVPILOT_SESSION_HOURS", 12, minimum=1),
+        local_repos_dir=Path(local_repos) if local_repos else None,
+        legacy_api=_bool("DEVPILOT_LEGACY_API", True),
+        log_json=_bool("DEVPILOT_LOG_JSON", False),
     )
