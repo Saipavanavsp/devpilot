@@ -63,6 +63,8 @@ cd frontend && npm ci && npm run build && cd ..
 devpilot web                         # http://127.0.0.1:8000
 ```
 
+If Windows reports that an Application Control policy blocked `devpilot.exe`, run `python -m devpilot.cli` instead. If it blocks a very new `cryptography` release, `pip install "cryptography==50.0.2"` installs one that has been tested.
+
 The first account you create owns the server. For a server with PostgreSQL, Redis and separate workers use `docker compose up -d --build` as described in [deployment](docs/DEPLOYMENT.md).
 
 **Choose a model** in `.env`:
