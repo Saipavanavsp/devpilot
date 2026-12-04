@@ -46,7 +46,8 @@ DOCS_CSP = (
 POLL_SECONDS = 0.25
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
 LOOPBACK_BIND = {"localhost", "127.0.0.1", "::1"}
-WILDCARD_BIND = {"0.0.0.0", "::", ""}
+# Not bound to here; recognised so that a token can be demanded.
+WILDCARD_BIND = {"0.0.0.0", "::", ""}  # nosec B104
 MIN_TOKEN_LENGTH = 16
 MAX_KEPT_JOBS = 100
 

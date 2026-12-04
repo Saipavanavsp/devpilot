@@ -14,7 +14,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 GROUP = "##[group]Run "
 ERROR_LINE = re.compile(
     r"^(?:##\[error\].+|E {3}.+|FAILED .+|ERROR .+|\w*(?:Error|Exception): .+|"
-    r".+?:\d+(?::\d+)?: (?:[A-Z]+\d+|error\b).+|npm ERR! .+|error(?:\[\w+\])?: .+)$",
+    r".+?:\d+(?::\d+)?: (?:[A-Z]+\d+|error\b).+|npm ERR! .+|>> Issue: .+|error(?:\[\w+\])?: .+)$",
     re.MULTILINE,
 )
 FILE_REFERENCE = re.compile(
@@ -31,7 +31,10 @@ CATEGORIES: list[tuple[str, re.Pattern[str]]] = [
     ("test", re.compile(r"^FAILED |\d+ failed|AssertionError|Tests? failed", re.MULTILINE)),
     (
         "lint",
-        re.compile(r"\bruff\b|\beslint\b|would be reformatted|\bflake8\b|\bmypy\b", re.IGNORECASE),
+        re.compile(
+            r"\bruff\b|\beslint\b|would be reformatted|\bflake8\b|\bmypy\b|\bbandit\b",
+            re.IGNORECASE,
+        ),
     ),
     ("timeout", re.compile(r"exceeded the maximum execution time|timed out", re.IGNORECASE)),
     ("permission", re.compile(r"Resource not accessible|Permission denied|\b403\b")),
