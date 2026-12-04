@@ -16,12 +16,25 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install ruff
+          cache: pip
+      - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
+      - run: mypy
+      # Medium severity and above, in DevPilot's own code.
+      - run: bandit -q -ll -r devpilot
 
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: devpilot
+          POSTGRES_PASSWORD: devpilot
+          POSTGRES_DB: devpilot
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U devpilot" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -29,8 +42,37 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -e ".[dev]"
-      # The runner has Docker, so the real sandbox isolation test runs here too.
-      - run: pytest -v
+      # The runner has Docker, so the real sandbox tests run here too, and every storage test runs
+      # on SQLite and on PostgreSQL with pgvector.
+      - run: pytest -v --cov=devpilot --cov-report=term
+        env:
+          DEVPILOT_TEST_DATABASE_URL: postgresql://devpilot:devpilot@localhost:5432/devpilot
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:demo
+      - run: npm audit --audit-level=moderate
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t devpilot:ci .
+      - run: docker run --rm devpilot:ci --version
 
   dependency-audit:
     runs-on: ubuntu-latest

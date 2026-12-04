@@ -1,13 +1,23 @@
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from benchmarks.run_benchmark import TASKS_DIR, Attempt, grade, summarize
+from benchmarks.run_benchmark import (
+    TASKS_DIR,
+    Attempt,
+    check_regression,
+    comparison_table,
+    count_findings,
+    grade,
+    summarize,
+)
 from devpilot.config import Settings
 from tests.test_sandbox import _docker_available
 
 TASK = TASKS_DIR / "04_median_bug"
+SOLUTIONS = TASKS_DIR.parent / "solutions"
 SOLUTION = """\
 def mean(values):
     if not values:
@@ -48,6 +58,18 @@ def test_api_errors_are_excluded_from_the_success_rate():
     assert summary.avg_steps == 10
 
 
+def test_architectures_are_compared_on_the_same_measures():
+    single = summarize(TASK, False, [attempt("finished", False), attempt("finished", True)])
+    solved = replace(attempt("finished", True, cost=0.4), architecture="multi", regressed=True)
+    multi = summarize(TASK, False, [solved])
+
+    rows = comparison_table([single, multi]).splitlines()[2:]
+
+    assert rows[0].startswith("| single | 1/2 (50%) | 1 | 0 |")
+    assert rows[1].startswith("| multi | 1/1 (100%) | 0 | 1 |")
+    assert "0.2000" in rows[0] and "0.4000" in rows[1]
+
+
 @pytest.fixture
 def solved_workspace(tmp_path: Path) -> Path:
     workspace = tmp_path / "ws"
@@ -67,6 +89,19 @@ class TestGrading:
 
         assert not grade(TASK, untouched, self.settings)
         assert grade(TASK, solved_workspace, self.settings)
+
+    @pytest.mark.parametrize("solution", sorted(SOLUTIONS.iterdir()), ids=lambda path: path.name)
+    def test_reference_solutions_pass_and_starting_code_fails(self, tmp_path, solution):
+        task = TASKS_DIR / solution.name
+        shutil.copytree(task / "repo", tmp_path / "start")
+        shutil.copytree(task / "repo", tmp_path / "solved")
+        shutil.copytree(solution, tmp_path / "solved", dirs_exist_ok=True)
+
+        assert not grade(task, tmp_path / "start", self.settings)
+        assert grade(task, tmp_path / "solved", self.settings)
+        assert not check_regression(task, tmp_path / "solved", self.settings)
+        security, _ = count_findings(task, tmp_path / "solved", self.settings)
+        assert security == 0
 
     @pytest.mark.parametrize(
         ("name", "content"),

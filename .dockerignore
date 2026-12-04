@@ -1,0 +1,10 @@
+*
+!devpilot
+!frontend
+!pyproject.toml
+!README.md
+!LICENSE
+**/__pycache__
+**/node_modules
+frontend/dist-demo
+devpilot/web/static/app

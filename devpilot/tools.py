@@ -1,3 +1,4 @@
+import difflib
 import hashlib
 import os
 import re
@@ -8,12 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from devpilot.pysource import parse_python
 from devpilot.safety import check_command
 from devpilot.sandbox import WORKDIR, CommandResult, Sandbox
+from devpilot.secretscan import is_secret_file, redact
 
 MAX_OUTPUT_CHARS = 12_000
 MAX_READ_CHARS = 40_000
 MAX_LISTED_FILES = 500
+MAX_TEXT_FILE_BYTES = 5_000_000
 MAX_HASHED_FILE_BYTES = 2_000_000
 IGNORED_DIRS = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".venv", "node_modules"}
 DEFAULT_TEST_COMMAND = "python -m pytest -q"
@@ -117,6 +121,44 @@ class ToolError(Exception):
     pass
 
 
+# Gets a relative path and the new content. Returns why it may not be written, or None if it may.
+WritePolicy = Callable[[str, str], str | None]
+MAX_HINT_LINES = 30
+
+
+def syntax_problem(path: Path, text: str) -> str | None:
+    if path.suffix != ".py":
+        return None
+    try:
+        parse_python(text)
+    except (SyntaxError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+def unescape(text: str) -> str:
+    """Undo double escaping, where a model sent the characters \\n instead of a line break."""
+    return text.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+
+
+def closest_lines(text: str, wanted: str) -> str:
+    """The part of a file most like a text that wasn't found, with line numbers."""
+    lines, target = text.splitlines(), wanted.strip("\n").splitlines()
+    if not lines or not target or len(lines) > 5_000:
+        return ""
+    matcher = difflib.SequenceMatcher(None, lines, target, autojunk=False)
+    block = matcher.find_longest_match()
+    if block.size == 0:
+        stripped = [line.strip() for line in lines]
+        start = next((stripped.index(t.strip()) for t in target if t.strip() in stripped), None)
+        if start is None:
+            return ""
+    else:
+        start = max(block.a - block.b, 0)
+    end = min(start + min(len(target) + 2, MAX_HINT_LINES), len(lines))
+    return "\n".join(f"{n + 1}| {lines[n]}" for n in range(start, end))
+
+
 @dataclass(frozen=True)
 class ToolResult:
     content: str
@@ -190,6 +232,8 @@ class ToolExecutor:
         command_timeout: int = 120,
         test_command: str = DEFAULT_TEST_COMMAND,
         untracked_dirs: Iterable[Path] = (),
+        write_policy: WritePolicy | None = None,
+        extra_handlers: dict[str, Callable[..., "ToolResult"]] | None = None,
     ) -> None:
         self.workspace = workspace.resolve()
         # Changes here don't invalidate a test run (e.g. the run log, written every step).
@@ -208,14 +252,24 @@ class ToolExecutor:
             "run_command": self.run_command,
             "run_tests": self.run_tests,
             "finish": self.finish,
+            **(extra_handlers or {}),
         }
+        self.write_policy = write_policy
+        # Set when files may have changed, so that a code search knows to refresh its index.
+        self.changed = False
+
+    def disable(self, name: str) -> None:
+        """Remove a tool, so that calling it fails like calling one that never existed."""
+        self._handlers.pop(name, None)
 
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         handler = self._handlers.get(name)
         if handler is None:
             return ToolResult(f"Unknown tool: {name}", is_error=True)
         try:
-            return handler(**arguments)
+            result = handler(**arguments)
+            # Credentials printed by a command or found in a file must not reach a model or a log.
+            return ToolResult(redact(result.content), result.is_error)
         except TypeError as exc:
             return ToolResult(f"Invalid arguments for {name}: {exc}", is_error=True)
         except (ToolError, OSError) as exc:
@@ -230,9 +284,29 @@ class ToolExecutor:
         candidate = (self.workspace / relative).resolve()
         if not candidate.is_relative_to(self.workspace):
             raise ToolError(f"Path {path!r} is outside the workspace.")
-        if ".git" in candidate.relative_to(self.workspace).parts:
+        parts = [part.lower() for part in candidate.relative_to(self.workspace).parts]
+        if ".git" in parts:
             raise ToolError("The .git directory is managed by DevPilot and cannot be accessed.")
+        if is_secret_file(candidate.name):
+            raise ToolError(f"{path} usually holds credentials, so agents can't access it.")
         return candidate
+
+    def _write(self, target: Path, path: str, content: str) -> None:
+        reason = self.write_policy(self._display(target), content) if self.write_policy else None
+        if reason:
+            raise ToolError(f"You may not write this to {path}: {reason}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8", newline="\n")
+        self.changed = True
+
+    @staticmethod
+    def _read_text(target: Path, path: str, errors: str = "strict") -> str:
+        if target.stat().st_size > MAX_TEXT_FILE_BYTES:
+            raise ToolError(f"{path} is too large to read ({target.stat().st_size} bytes).")
+        try:
+            return target.read_text(encoding="utf-8", errors=errors)
+        except UnicodeDecodeError as exc:
+            raise ToolError(f"{path} is not a UTF-8 text file.") from exc
 
     def _display(self, path: Path) -> str:
         return path.relative_to(self.workspace).as_posix() or "."
@@ -259,7 +333,7 @@ class ToolExecutor:
         target = self.resolve(path)
         if not target.is_file():
             raise ToolError(f"File not found: {path}")
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = self._read_text(target, path, errors="replace").splitlines()
         start = max(start_line or 1, 1)
         end = min(end_line or len(lines), len(lines))
         numbered = "\n".join(f"{n}| {lines[n - 1]}" for n in range(start, end + 1))
@@ -269,33 +343,56 @@ class ToolExecutor:
 
     def write_file(self, path: str, content: str) -> ToolResult:
         target = self.resolve(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8", newline="\n")
+        if not isinstance(content, str):
+            raise ToolError("content must be text")
+        if syntax_problem(target, content) and not syntax_problem(target, unescape(content)):
+            content = unescape(content)
+        self._write(target, path, content)
         line_count = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
-        return ToolResult(f"Wrote {line_count} lines to {self._display(target)}")
+        return self._written(f"Wrote {line_count} lines to", target, content)
+
+    def _written(self, action: str, target: Path, content: str) -> ToolResult:
+        """Report a write, and say so at once if it left a Python file that doesn't parse."""
+        message = f"{action} {self._display(target)}"
+        if problem := syntax_problem(target, content):
+            message += (
+                f"\n[DevPilot: the file is not valid Python now: {problem}. Read it and fix it "
+                "before you run the tests.]"
+            )
+        return ToolResult(message)
 
     def edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
         target = self.resolve(path)
         if not target.is_file():
             raise ToolError(f"File not found: {path}")
-        original = target.read_text(encoding="utf-8")
+        original = self._read_text(target, path)
         occurrences = original.count(old_text) if old_text else 0
         if occurrences == 0:
-            raise ToolError(
+            message = (
                 f"old_text was not found in {path}. Re-read the file and copy the text exactly."
             )
+            if new_text and new_text in original:
+                message = f"{path} already contains new_text, so this edit is done. Go on."
+            elif hint := closest_lines(original, old_text):
+                message += f" The closest lines in the file now are:\n{hint}"
+            raise ToolError(message)
         if occurrences > 1:
             raise ToolError(
                 f"old_text appears {occurrences} times in {path}; include more context."
             )
-        target.write_text(original.replace(old_text, new_text, 1), encoding="utf-8", newline="\n")
-        return ToolResult(f"Edited {self._display(target)}")
+        updated = original.replace(old_text, new_text, 1)
+        if syntax_problem(target, updated):
+            repaired = original.replace(old_text, unescape(new_text), 1)
+            updated = updated if syntax_problem(target, repaired) else repaired
+        self._write(target, path, updated)
+        return self._written("Edited", target, updated)
 
     def run_command(self, command: str, timeout: int | None = None) -> ToolResult:
         reason = check_command(command)
         if reason:
             return ToolResult(f"Command blocked by safety policy: {reason}.", is_error=True)
         seconds = min(timeout or self.command_timeout, self.command_timeout)
+        self.changed = True  # it may have written files
         result = self.sandbox.run(command, timeout=seconds)
         # Models often run pytest directly instead of calling run_tests; count those runs too.
         # These runs are reported but never verify the work; only a full run_tests does.

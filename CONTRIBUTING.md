@@ -19,10 +19,12 @@ Run these before opening a pull request; CI runs the same ones.
 ```bash
 ruff check .
 ruff format --check .
+mypy
 pytest
+cd frontend && npm run lint && npm test && npm run build
 ```
 
-Unit tests mock the model APIs and GitHub, so they need no keys. `test_real_container_isolation` needs Docker and is skipped without it.
+Tests mock the model APIs and GitHub, so they need no keys. Tests with real containers are skipped without Docker. The [development guide](docs/DEVELOPMENT_GUIDE.md) explains the optional PostgreSQL and Ollama tests and where things are.
 
 ## Guidelines
 

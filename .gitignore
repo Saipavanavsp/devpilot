@@ -18,6 +18,12 @@ dist/
 .coverage
 htmlcov/
 
+# Built frontend
+node_modules/
+frontend/dist-demo/
+devpilot/web/static/app/
+*.tsbuildinfo
+
 # DevPilot runtime output
 runs/
 workspace/

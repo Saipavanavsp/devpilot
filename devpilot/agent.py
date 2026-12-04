@@ -1,8 +1,12 @@
+import json
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from devpilot.config import Settings
 from devpilot.providers import ModelTurn, Provider, ToolCall, ToolOutput
+from devpilot.providers.managed import Budget
 from devpilot.runlog import RunLog
 from devpilot.sandbox import WORKDIR
 from devpilot.tools import TOOL_SPECS, ToolExecutor, ToolResult
@@ -49,6 +53,11 @@ TRUNCATED = (
     "Retry with smaller steps, e.g. write large files in parts."
 )
 
+REPEATED = (
+    "\n[DevPilot: this exact call already failed before. Repeating it can't work. Use different "
+    "arguments, or write the whole file with write_file.]"
+)
+
 LOGGED_TEXT_LIMIT = 1_000
 
 
@@ -76,23 +85,44 @@ class Agent:
         tools: ToolExecutor,
         log: RunLog,
         usage: Usage | None = None,
+        *,
+        name: str = "agent",
+        system_prompt: str | None = None,
+        tool_specs: list[dict[str, Any]] | None = None,
+        max_steps: int | None = None,
+        budget: Budget | None = None,
+        should_stop: Callable[[], bool] = lambda: False,
+        require_verified: bool = True,
     ) -> None:
         self.provider = provider
         self.settings = settings
         self.tools = tools
         self.log = log
         self.usage = usage or Usage()
-        self.system_prompt = SYSTEM_PROMPT.format(
+        self.name = name
+        self.system_prompt = (system_prompt or SYSTEM_PROMPT).format(
             network_note=NETWORK_ON if settings.sandbox_network else NETWORK_OFF
         )
+        self.tool_specs = TOOL_SPECS if tool_specs is None else tool_specs
+        self.max_steps = max_steps or settings.max_steps
+        # In a multi-agent task the managed provider records usage in a budget shared by all agents.
+        self.budget = budget
+        self.should_stop = should_stop
+        # Off for agents whose job isn't to make the tests pass, such as the testing agent.
+        self.require_verified = require_verified
         self._unverified_finishes = 0
         self._last_finish_summary = ""
+        self._failed_calls: Counter[str] = Counter()
 
     @property
     def cost(self) -> float:
+        if self.budget is not None:
+            return self.budget.cost_usd
         return self.usage.cost(self.settings.price)
 
     def _over_budget(self) -> bool:
+        if self.budget is not None:
+            return self.budget.exceeded
         return (
             self.cost >= self.settings.max_cost_usd
             or self.usage.total_tokens >= self.settings.max_tokens
@@ -102,14 +132,16 @@ class Agent:
         plan_text = "\n".join(f"{i}. {step}" for i, step in enumerate(plan, start=1))
         conversation = self.provider.start(
             self.system_prompt,
-            TOOL_SPECS,
+            self.tool_specs,
             f"<task>\n{task}\n</task>\n\n<plan>\n{plan_text}\n</plan>",
         )
         nudged = False
         self._unverified_finishes = 0
         self._last_finish_summary = ""
 
-        for step in range(1, self.settings.max_steps + 1):
+        for step in range(1, self.max_steps + 1):
+            if self.should_stop():
+                return self._result("cancelled", "Stopped: the run was cancelled.", step - 1)
             if self._over_budget():
                 return self._result("budget_exceeded", "Stopped: run budget exhausted.", step - 1)
 
@@ -149,9 +181,7 @@ class Agent:
                 summary = self._last_finish_summary or "Finished without passing tests."
                 return self._result("unverified", summary, step)
 
-        return self._result(
-            "max_steps", f"Stopped after {self.settings.max_steps} steps.", self.settings.max_steps
-        )
+        return self._result("max_steps", f"Stopped after {self.max_steps} steps.", self.max_steps)
 
     def _run_tools(self, turn: ModelTurn) -> list[ToolOutput]:
         outputs: list[ToolOutput] = []
@@ -162,14 +192,25 @@ class Agent:
             elif call.name == "finish":
                 result = self._finish(call)
             else:
-                result = self.tools.execute(call.name, call.arguments)
+                result = self._execute(call)
             outputs.append(ToolOutput(call=call, content=result.content, is_error=result.is_error))
         return outputs
+
+    def _execute(self, call: ToolCall) -> ToolResult:
+        """Run a tool, and tell a model that repeats a failing call to try something else."""
+        result = self.tools.execute(call.name, call.arguments)
+        if not result.is_error:
+            return result
+        key = json.dumps([call.name, call.arguments], sort_keys=True, default=str)
+        self._failed_calls[key] += 1
+        if self._failed_calls[key] > 1:
+            return ToolResult(result.content + REPEATED, is_error=True)
+        return result
 
     def _finish(self, call: ToolCall) -> ToolResult:
         """Accept finish only after the full test suite passed on the current code."""
         result = self.tools.execute(call.name, call.arguments)
-        if result.is_error or self.tools.tests_verified():
+        if result.is_error or not self.require_verified or self.tools.tests_verified():
             return result
         self._unverified_finishes += 1
         self._last_finish_summary = result.content
@@ -179,6 +220,7 @@ class Agent:
         self.log.add_step(
             {
                 "step": step,
+                "agent": self.name,
                 "thought": _clip(turn.text, LOGGED_TEXT_LIMIT),
                 "tool_calls": [self._loggable_call(o.call, o) for o in outputs],
                 "tokens": turn.usage.to_dict(),
