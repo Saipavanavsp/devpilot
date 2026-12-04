@@ -9,6 +9,7 @@ from devpilot.injection import fence
 from devpilot.orchestration.context import is_documentation
 from devpilot.orchestration.state import EngineeringState, ModelReview, ReviewComment
 from devpilot.providers.structured import StructuredOutputError
+from devpilot.rag.retrieval import is_test_path
 from devpilot.review import Finding, make_finding, severity_at_least
 from devpilot.testing import TestReport
 
@@ -18,9 +19,12 @@ SYSTEM = (
     "requirements, unhandled errors, security holes, broken callers, weakened tests. For every "
     "comment, copy the exact line of code that is wrong into evidence, and name an input that makes "
     "it fail. Use severity high or critical only for defects that give wrong results, lose data or "
-    "are exploitable; style and taste are low. Report nothing you are not sure of: an empty list is "
-    "the right answer for a correct change."
+    "are exploitable; style and taste are low. Set requirements_met to false if any comment is high "
+    "or critical. Test coverage is measured separately, so don't ask for more tests. Report at most "
+    "5 comments and nothing you are not sure of: an empty list is the right answer for a correct "
+    "change."
 )
+BLOCKING_CATEGORIES = {"correctness", "security", "error-handling"}
 MAX_DIFF_CHARS = 40_000
 CONTEXT_TOKENS = 3_000
 
@@ -112,10 +116,14 @@ class ReviewAgent(SpecialistAgent):
                 verification="evidence_matched" if line else "unverified",
                 introduced=line is not None,
             )  # fmt: skip
-            # A comment that was already sent back once and is raised again is left to a person,
-            # so a model that is wrong can't keep a correct change in the loop.
+            # A comment may send the work back only if it is about behaviour, the reviewer's own
+            # verdict agrees with it, and it wasn't already sent back once. Everything else is left
+            # to a person, so a model that is wrong can't keep a correct change in the loop.
             blocking = (
                 line is not None
+                and not review.requirements_met
+                and comment.category in BLOCKING_CATEGORIES
+                and not is_test_path(comment.file)
                 and finding.id not in disputed
                 and severity_at_least(comment.severity, self.context.settings.block_severity)
             )

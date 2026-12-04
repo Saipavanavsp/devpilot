@@ -18,6 +18,8 @@ from devpilot.usage import Usage
 # Local generation is slow on laptops, especially the first request while the model loads.
 REQUEST_TIMEOUT_SECONDS = 900
 MAX_OUTPUT_TOKENS = 8_192
+# Small models sometimes never close a JSON list. Cutting them off early makes the retry cheap.
+MAX_JSON_TOKENS = 2_048
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 # Rough size of a token in source code, used to keep a conversation inside the context window.
 CHARS_PER_TOKEN = 3.2
@@ -108,7 +110,9 @@ class OllamaProvider:
     def from_url(cls, base_url: str, model: str, effort: str, num_ctx: int) -> "OllamaProvider":
         return cls(http_post(validate_base_url(base_url)), model, effort, num_ctx)
 
-    def chat(self, messages: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+    def chat(
+        self, messages: list[dict[str, Any]], max_tokens: int = MAX_OUTPUT_TOKENS, **extra: Any
+    ) -> dict[str, Any]:
         return self.post(
             "/api/chat",
             {
@@ -116,7 +120,7 @@ class OllamaProvider:
                 "messages": messages,
                 "stream": False,
                 # Ollama's default context is small and it silently drops the oldest tokens.
-                "options": {"num_ctx": self.num_ctx, "num_predict": MAX_OUTPUT_TOKENS},
+                "options": {"num_ctx": self.num_ctx, "num_predict": max_tokens},
                 **extra,
             },
         )
@@ -127,6 +131,7 @@ class OllamaProvider:
     def complete_json(self, system: str, prompt: str, schema: dict[str, Any]) -> tuple[str, Usage]:
         response = self.chat(
             [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            max_tokens=MAX_JSON_TOKENS,
             format=schema,
             think=False,
         )

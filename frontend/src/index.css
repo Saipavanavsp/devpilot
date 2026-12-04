@@ -1,0 +1,145 @@
+@import "tailwindcss";
+
+/* Flight progress strips: pale paper strips on a cool tower desk. */
+@theme {
+  --font-sans: "B612", system-ui, sans-serif;
+  --font-mono: "B612 Mono", ui-monospace, Consolas, monospace;
+  --color-desk: light-dark(#dfe6ec, #0e1b2b);
+  --color-strip: light-dark(#fbfcfd, #17283c);
+  --color-inset: light-dark(#edf2f6, #102032);
+  --color-rule: light-dark(#bccad6, #33495f);
+  --color-ink: light-dark(#14263a, #e6eef6);
+  --color-soft: light-dark(#4b6075, #a3b6c9);
+  --color-route: light-dark(#1b5fa8, #79b3ee);
+  --color-route-ink: light-dark(#ffffff, #0e1b2b);
+  --color-hold: light-dark(#7d5000, #f3b64b);
+  --color-hold-fill: light-dark(#fbe7bd, #4a3510);
+  --color-clear: light-dark(#17693f, #6fcf9b);
+  --color-clear-fill: light-dark(#d3eddf, #143d2a);
+  --color-alert: light-dark(#a82a22, #ff948a);
+  --color-alert-fill: light-dark(#f9dcd8, #4b1f1c);
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  background: var(--color-desk);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+h1 {
+  font-size: 1.5rem;
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+h2 {
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-route);
+  outline-offset: 2px;
+}
+
+button:not(:disabled),
+summary,
+select {
+  cursor: pointer;
+}
+
+@layer base {
+  a {
+    color: var(--color-route);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
+@layer components {
+  .strip {
+    background: var(--color-strip);
+    border: 1px solid var(--color-rule);
+  }
+  .field {
+    width: 100%;
+    background: var(--color-strip);
+    border: 1px solid var(--color-soft);
+    border-radius: 3px;
+    padding: 0.4rem 0.6rem;
+  }
+  .btn {
+    border-radius: 3px;
+    border: 1px solid var(--color-soft);
+    background: var(--color-strip);
+    padding: 0.4rem 0.9rem;
+    font-weight: 700;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--color-inset);
+  }
+  .btn:disabled {
+    opacity: 0.55;
+  }
+  .btn-main {
+    border-color: var(--color-route);
+    background: var(--color-route);
+    color: var(--color-route-ink);
+  }
+  .btn-main:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-route) 85%, var(--color-ink));
+  }
+  .btn-danger {
+    border-color: var(--color-alert);
+    color: var(--color-alert);
+  }
+  .code {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    background: var(--color-inset);
+    overflow: auto;
+    padding: 0.6rem 0.75rem;
+    white-space: pre;
+  }
+  .wrap {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  table.data {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  table.data th {
+    text-align: left;
+    font-weight: 400;
+    color: var(--color-soft);
+    padding: 0.35rem 0.75rem 0.35rem 0;
+    border-bottom: 1px solid var(--color-rule);
+  }
+  table.data td {
+    padding: 0.45rem 0.75rem 0.45rem 0;
+    border-bottom: 1px solid var(--color-rule);
+    vertical-align: top;
+  }
+}
+
+@keyframes pulse-station {
+  50% {
+    opacity: 0.45;
+  }
+}
+.station-running {
+  animation: pulse-station 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .station-running {
+    animation: none;
+  }
+}

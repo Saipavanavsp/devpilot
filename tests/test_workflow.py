@@ -289,7 +289,7 @@ BLOCKING_COMMENT = {
 
 def test_a_stubborn_reviewer_cannot_block_verified_code_forever(harness):
     """The same comment is sent back once. After that a person decides, and sees the comment."""
-    review = REVIEW | {"comments": [BLOCKING_COMMENT]}
+    review = REVIEW | {"requirements_met": False, "comments": [BLOCKING_COMMENT]}
     h = harness(
         ScriptedProvider(
             coder=[
@@ -309,6 +309,26 @@ def test_a_stubborn_reviewer_cannot_block_verified_code_forever(harness):
     )
 
 
+@pytest.mark.parametrize(
+    "review",
+    [
+        REVIEW | {"comments": [BLOCKING_COMMENT]},  # contradicts the reviewer's own verdict
+        REVIEW
+        | {"requirements_met": False, "comments": [BLOCKING_COMMENT | {"category": "tests"}]},
+    ],
+)
+def test_inconsistent_review_comments_do_not_block(harness, review):
+    h = harness(
+        ScriptedProvider(
+            coder=[[[edit("a - b", "a + b")], finish()]], tester=[TESTER], review=[review]
+        )
+    )
+    task_id = h.submit()
+
+    assert h.run(task_id) == "finished"
+    assert "debugger" not in h.visited(task_id)
+
+
 def test_review_comments_without_real_evidence_do_not_block(harness):
     invented = BLOCKING_COMMENT | {"evidence": "db.execute(user_input)"}
     elsewhere = BLOCKING_COMMENT | {"file": "other.py"}
@@ -316,7 +336,7 @@ def test_review_comments_without_real_evidence_do_not_block(harness):
         ScriptedProvider(
             coder=[[[edit("a - b", "a + b")], finish()]],
             tester=[TESTER],
-            review=[REVIEW | {"comments": [invented, elsewhere]}],
+            review=[REVIEW | {"requirements_met": False, "comments": [invented, elsewhere]}],
         )
     )
     task_id = h.submit()

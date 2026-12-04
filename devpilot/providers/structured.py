@@ -67,6 +67,6 @@ def ask[Model: BaseModel](
             problem = str(exc)[:800]
             request = (
                 f"{prompt}\n\nYour previous answer was rejected: {problem}\n"
-                "Answer again with valid JSON that matches the schema."
+                "Answer again with valid JSON that matches the schema. Keep every list short."
             )
     raise StructuredOutputError(f"The model did not return a valid {output.__name__}: {problem}")
